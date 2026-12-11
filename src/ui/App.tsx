@@ -1,0 +1,163 @@
+import { useEffect, useMemo, useState } from 'react';
+import { inputModes } from '../core/samples';
+import type { InputMode } from '../core/samples';
+import { browserLab } from '../recording/lab';
+import { APP_VERSION, csvNames } from '../recording/session';
+import { writeCsv } from '../storage/csv';
+import { downloadFile, importFiles, metadataFromImport } from '../storage/files';
+import type { ImportedSession } from '../storage/files';
+import { format, SensorStatus } from './Diagnostics';
+import { Measurement } from './Measurement';
+import { CameraPanel, FilesPanel } from './SidePanels';
+import type { FileKind } from './SidePanels';
+
+const modes: Record<InputMode, string> = { device: '端末センサー', still: '疑似入力 · 静止', sine: '疑似入力 · 正弦波' };
+const tabs = { measure: '計測', camera: 'カメラ診断', files: '記録' };
+
+export default function App() {
+  const [lab] = useState(browserLab);
+  const [revision, update] = useState(0);
+  const [, tick] = useState(0);
+  const [tab, setTab] = useState<keyof typeof tabs>('measure');
+  const [input, setInput] = useState<ImportedSession | null>(null);
+  const [importing, setImporting] = useState(false);
+  const [error, setError] = useState('');
+  const [cursor, setCursor] = useState<number | null>(null);
+
+  useEffect(() => {
+    const unsubscribe = lab.subscribe(() => update((n) => n + 1));
+    const visible = () => lab.handleVisibility(document.visibilityState);
+    const pageHide = () => lab.handlePageHide();
+    const screenChange = () => lab.handleScreenChange();
+    document.addEventListener('visibilitychange', visible);
+    window.addEventListener('pagehide', pageHide);
+    const screenTarget = screen.orientation ?? window;
+    const screenEvent = screen.orientation ? 'change' : 'orientationchange';
+    screenTarget.addEventListener(screenEvent, screenChange);
+    visible();
+    return () => {
+      unsubscribe();
+      document.removeEventListener('visibilitychange', visible);
+      window.removeEventListener('pagehide', pageHide);
+      screenTarget.removeEventListener(screenEvent, screenChange);
+      pageHide();
+    };
+  }, [lab]);
+
+  const active = lab.active && !input;
+  useEffect(() => {
+    if (!active) return;
+    const timer = setInterval(() => {
+      if (document.hidden) return;
+      lab.checkReception();
+      tick((n) => n + 1);
+    }, 100);
+    return () => clearInterval(timer);
+  }, [lab, active]);
+
+  const session = lab.session;
+  const time = lab.time;
+  const second = active ? Math.floor(time / 1000) : 0;
+  const stats = useMemo(() => input?.diagnostics ?? session?.diagnostics(), [input, session, second, revision]);
+  const comparison = useMemo(() => input ? undefined : session?.comparison(), [input, session, second, revision]);
+  const recordings = input?.recordings ?? session?.recordings;
+  const last = input?.endMs ?? session?.lastTime ?? 0;
+  const elapsed = active ? Math.max(last, time) : last;
+  const total = recordings ? recordings.motion.length + recordings.orientation.length + recordings.camera.length : 0;
+  const captureLabel = input ? '読み込み済み' : lab.waiting ? 'センサー許可待ち' :
+    lab.sensorsActive || lab.cameraStatus.state === 'playing' ? '記録中' :
+    lab.cameraActive ? 'カメラ開始待ち' : session ? '停止中' : '待機中';
+  const originalKind = input?.metadata?.inputKind;
+  const importLabel = originalKind === 'synthetic' ? '読み込んだ疑似入力' : originalKind === 'browser-api' ? '読み込んだ端末入力' : '読み込んだデータ';
+  const classFor = (key: keyof typeof tabs, base: string) => tab === key ? base : `${base} mobile-inactive`;
+  const warning = input ? input.warning : lab.warning;
+
+  async function loadFiles(files: File[]): Promise<void> {
+    if (!files.length || lab.active || importing) return;
+    setError('');
+    setImporting(true);
+    try {
+      setInput(await importFiles(files, input));
+      setCursor(null);
+      setTab('measure');
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setImporting(false);
+    }
+  }
+
+  function download(kind: FileKind): void {
+    if (lab.active || importing || !recordings) return;
+    setError('');
+    try {
+      if (kind === 'metadata') {
+        const metadata = input ? metadataFromImport(input) : session?.metadata();
+        downloadFile('metadata.json', JSON.stringify(metadata, null, 2) + '\n', 'application/json');
+      } else downloadFile(csvNames[kind], writeCsv(kind, recordings), 'text/csv;charset=utf-8');
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    }
+  }
+
+  return (
+    <>
+      <header className="site-header">
+        <div className="shell header-inner">
+          <div className="wordmark"><span className="brand-mark" aria-hidden="true">∿</span><span>Motion &amp; Imaging Lab</span></div>
+          <span className="version">v{APP_VERSION}</span>
+        </div>
+      </header>
+      <main className="shell">
+        <div className="workspace-heading">
+          <h1>計測ワークスペース</h1>
+          <span className={`status ${active ? 'status-live' : ''}`} role="status"><i aria-hidden="true" />{captureLabel}</span>
+        </div>
+        <section className="panel controls" aria-label="計測の操作">
+          <div className="input-field">
+            {input ? <span className="field-label">入力元</span> : <label htmlFor="input-mode">入力元</label>}
+            {input ? <div className="import-label">{importLabel}</div> : (
+              <select id="input-mode" value={lab.mode} disabled={importing || !lab.canChangeMode} onChange={(e) => {
+                const mode = inputModes.find((key) => key === e.currentTarget.value);
+                if (mode) lab.selectMode(mode);
+              }}>
+                {inputModes.map((mode) => <option key={mode} value={mode}>{modes[mode]}</option>)}
+              </select>
+            )}
+          </div>
+          <div className="control-buttons">
+            {input ? <button onClick={() => { setInput(null); setCursor(null); setError(''); }}>ライブ計測に戻る</button> : <>
+              <button className={lab.sensorsActive ? 'stop' : 'primary'} disabled={importing || !!session?.full} onClick={() => {
+                if (lab.sensorsActive) lab.stopSensors();
+                else { setCursor(null); lab.startSensors(); }
+              }}>{lab.sensorsActive ? '計測停止' : '計測開始'}</button>
+              <button disabled={active || importing || !session} onClick={() => { lab.reset(); setCursor(null); setError(''); }}>リセット</button>
+            </>}
+          </div>
+          <dl className="totals">
+            <div><dt>セッション時刻</dt><dd>{format(elapsed / 1000)} <small>s</small></dd></div>
+            <div><dt>記録件数</dt><dd>{format(total, 0)} <small>件</small></dd></div>
+          </dl>
+          {!input && <SensorStatus lab={lab} />}
+        </section>
+        {error && <p className="notice error" role="alert">{error}</p>}
+        {warning && <p className="notice" role="status">{warning}</p>}
+        {!window.isSecureContext && <p className="notice">カメラと端末センサーには HTTPS が必要です。疑似入力とファイル読み込みを使用できます。</p>}
+        <nav className="mobile-nav" aria-label="ワークスペース">
+          {(Object.keys(tabs) as (keyof typeof tabs)[]).map((key) => <button key={key} aria-controls={key}
+            aria-pressed={tab === key} onClick={() => setTab(key)}>{tabs[key]}</button>)}
+        </nav>
+        <div className="workspace">
+          <Measurement className={classFor('measure', 'measurement')} input={input} session={session}
+            active={active} elapsed={elapsed} cursor={cursor} setCursor={setCursor} total={total} stats={stats} />
+          <aside className="side-panels" aria-label="カメラと記録">
+            <CameraPanel className={classFor('camera', 'panel camera-panel')} lab={lab} input={input}
+              importing={importing} recordings={recordings} onStart={() => setCursor(null)} comparison={comparison} />
+            <FilesPanel className={classFor('files', 'panel files-panel')} lab={lab} active={active} importing={importing}
+              input={input} recordings={recordings} total={total} onDownload={download} onImport={(files) => void loadFiles(files)} />
+          </aside>
+        </div>
+      </main>
+    </>
+  );
+}

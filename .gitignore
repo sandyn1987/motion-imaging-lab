@@ -1,0 +1,12 @@
+node_modules/
+dist/
+coverage/
+*.local
+*.log
+.env
+.env.*
+!.env.example
+motion.csv
+orientation.csv
+camera_frames.csv
+metadata.json

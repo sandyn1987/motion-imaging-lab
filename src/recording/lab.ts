@@ -1,0 +1,230 @@
+import type { EventTime, InputMode } from '../core/samples';
+import { eventTime } from '../core/time';
+import { CameraPreview } from '../sources/camera';
+import type { CameraStatus } from '../sources/camera';
+import { BrowserSensors, browserSensorEnvironment } from '../sources/sensors';
+import type { SensorEnvironment, SensorPermissions } from '../sources/sensors';
+import { startSynthetic } from '../sources/synthetic';
+import { MAX_SAMPLES } from './limits';
+import { Session } from './session';
+import type { SensorId, SessionIdentity } from './session';
+
+const STREAMS = ['motion', 'orientation'] as const;
+const NO_EVENTS_MS = 2_000;
+const receiving = (state: SensorPermissions[SensorId]['state']) => state === 'granted' || state === 'implicit';
+
+export class Lab {
+  mode: InputMode = 'sine';
+  session: Session | null = null;
+  sensorsActive = false;
+  cameraStatus: CameraStatus = { state: 'idle' };
+  permissions: SensorPermissions;
+  warning: string | null = null;
+  private stopSynthetic: (() => void) | null = null;
+  private sensorStartMs = 0;
+  private readonly sensors: BrowserSensors;
+  private visibility: string | null = null;
+  private listeners = new Set<() => void>();
+  private lastReceived: Partial<Record<SensorId, number>> = {};
+  private silent = new Set<SensorId>();
+
+  constructor(
+    private readonly env: SensorEnvironment,
+    private readonly camera: CameraPreview,
+    private readonly identify: (nowMs: number, angle: number | null) => SessionIdentity,
+    private readonly capacity = MAX_SAMPLES,
+  ) {
+    this.sensors = new BrowserSensors(env);
+    this.permissions = this.sensors.capabilities();
+  }
+
+  get cameraActive(): boolean { return this.cameraStatus.state === 'starting' || this.cameraStatus.state === 'playing'; }
+  get active(): boolean { return this.sensorsActive || this.cameraActive; }
+  get waiting(): boolean {
+    return this.sensorsActive && this.mode === 'device' && STREAMS.some((key) => this.permissions[key].state === 'requesting');
+  }
+  get canChangeMode(): boolean {
+    return !this.sensorsActive && !this.session?.motion.rows.length && !this.session?.orientation.rows.length;
+  }
+  get time(): number { return this.session ? this.env.now() - this.session.identity.sessionT0Ms : 0; }
+
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  private changed(): void { this.listeners.forEach((listener) => listener()); }
+
+  private ensureSession(): Session {
+    this.session ??= new Session(this.identify(this.env.now(), this.env.screenAngle()), this.capacity);
+    return this.session;
+  }
+
+  selectMode(mode: InputMode): void {
+    if (!this.canChangeMode) return;
+    this.mode = mode;
+    this.permissions = this.sensors.capabilities();
+    this.changed();
+  }
+
+  startSensors(): void {
+    if (this.sensorsActive || this.session?.full) return;
+    const session = this.ensureSession();
+    session.sensorMode = this.mode;
+    this.sensorStartMs = this.env.now();
+    this.lastReceived = {};
+    this.silent.clear();
+    this.sensorsActive = true;
+    session.mark(this.time, 'sensors-start', this.mode);
+    if (this.visibility === 'hidden') session.mark(this.time, 'page-hidden');
+
+    if (this.mode === 'device') {
+      this.sensors.start({
+        motion: (timestamp, value, now) => {
+          this.resumed('motion', now);
+          session.addMotion(eventTime(timestamp, now, session.identity.sessionT0Ms), value, this.previewRunning());
+          this.checkLimit();
+        },
+        orientation: (timestamp, value, now) => {
+          this.resumed('orientation', now);
+          session.addOrientation(eventTime(timestamp, now, session.identity.sessionT0Ms), value, this.previewRunning());
+          this.checkLimit();
+        },
+        permissions: (status) => {
+          this.permissions = status;
+          const states = STREAMS.map((key) => status[key].state);
+          if (states.every((state) => !receiving(state) && state !== 'requesting' && state !== 'idle')) {
+            this.stopSensors('sensors-unavailable');
+          }
+          this.changed();
+        },
+      });
+    } else {
+      const stop = startSynthetic(this.mode, this.env.now, (at, now, values) => {
+        const time: EventTime = {
+          tMs: at - session.identity.sessionT0Ms, timeSource: 'synthetic',
+          eventTimestampMs: null, callbackTMs: now - session.identity.sessionT0Ms,
+        };
+        session.addMotion(time, values.motion, this.previewRunning());
+        session.addOrientation(time, values.orientation, this.previewRunning());
+        this.checkLimit();
+      });
+      if (this.sensorsActive) this.stopSynthetic = stop;
+      else stop();
+    }
+    this.changed();
+  }
+
+  stopSensors(reason = 'sensors-stop'): void {
+    if (!this.sensorsActive) return;
+    this.sensorsActive = false;
+    this.sensors.stop();
+    this.stopSynthetic?.();
+    this.stopSynthetic = null;
+    this.session?.breakSensors();
+    this.session?.mark(this.time, reason, this.mode === 'device' ? this.permissions : undefined);
+    this.changed();
+  }
+
+  startCamera(video: HTMLVideoElement): void {
+    if (this.cameraActive || this.session?.full) return;
+    const session = this.ensureSession();
+    void this.camera.start(video, {
+      state: (status) => this.updateCamera(status),
+      frame: (now, info) => {
+        session.addFrame(now, info);
+        this.checkLimit();
+      },
+    });
+  }
+
+  stopCamera(): void {
+    if (!this.cameraActive) return;
+    this.camera.stop();
+    this.updateCamera({ state: 'stopped' });
+  }
+
+  private previewRunning(): boolean {
+    return this.cameraStatus.state === 'playing' && !this.cameraStatus.muted;
+  }
+
+  private updateCamera(status: CameraStatus): void {
+    const wasPlaying = this.previewRunning();
+    this.cameraStatus = status;
+    if (status.state === 'playing') {
+      if (status.muted) this.session?.breakCamera();
+      if (this.session) this.session.lastCamera = status;
+    } else this.session?.breakCamera();
+    if (wasPlaying !== this.previewRunning() || status.state === 'starting') this.session?.cameraTransition();
+    this.session?.mark(this.time, `camera-${status.state}`, status);
+    this.changed();
+  }
+
+  private checkLimit(): void {
+    if (!this.session?.full || this.warning) return;
+    this.warning = `記録上限（${this.capacity.toLocaleString()}件）に達したため、計測とプレビューを停止しました。`;
+    this.session.mark(this.time, 'capacity-stop');
+    this.stopSensors();
+    this.stopCamera();
+  }
+
+  handleVisibility(state: string): void {
+    if (state === this.visibility) return;
+    this.visibility = state;
+    if (!this.active) return;
+    this.session?.breakCapture();
+    this.session?.mark(this.time, state === 'hidden' ? 'page-hidden' : 'page-visible');
+    this.changed();
+  }
+
+  handleScreenChange(): void {
+    if (this.active) this.session?.mark(this.time, 'screen-angle', this.env.screenAngle());
+  }
+
+  handlePageHide(): void {
+    if (this.active) this.session?.mark(this.time, 'page-interrupted');
+    this.stopSensors();
+    this.stopCamera();
+  }
+
+  private resumed(key: SensorId, now: number): void {
+    this.lastReceived[key] = now;
+    if (this.silent.delete(key)) this.session?.mark(this.time, `${key}-receiving-again`);
+  }
+
+  checkReception(): void {
+    if (!this.sensorsActive || this.mode !== 'device' || this.visibility === 'hidden') return;
+    for (const key of STREAMS) {
+      if (!receiving(this.permissions[key].state) || this.silent.has(key)) continue;
+      if (this.env.now() - (this.lastReceived[key] ?? this.sensorStartMs) < NO_EVENTS_MS) continue;
+      this.silent.add(key);
+      this.session?.[key].break();
+      this.session?.mark(this.time, `${key}-no-events`);
+      this.changed();
+    }
+  }
+
+  receipt(key: SensorId): 'waiting' | 'receiving' | 'silent' | null {
+    if (!this.sensorsActive || this.mode !== 'device' || !receiving(this.permissions[key].state)) return null;
+    return this.silent.has(key) ? 'silent' : this.lastReceived[key] === undefined ? 'waiting' : 'receiving';
+  }
+
+  reset(): void {
+    if (this.active) return;
+    this.session = null;
+    this.warning = null;
+    this.permissions = this.sensors.capabilities();
+    this.cameraStatus = { state: 'idle' };
+    this.changed();
+  }
+}
+
+export function browserLab(): Lab {
+  return new Lab(browserSensorEnvironment(), new CameraPreview(navigator.mediaDevices, window.isSecureContext),
+    (sessionT0Ms, initialScreenAngleDeg) => ({
+      sessionT0Ms, initialScreenAngleDeg, timeOriginMs: performance.timeOrigin,
+      sessionId: globalThis.crypto?.randomUUID?.() ?? `session-${Date.now()}-${Math.round(sessionT0Ms)}`,
+      startUtc: new Date(performance.timeOrigin + sessionT0Ms).toISOString(),
+      userAgent: navigator.userAgent, language: navigator.language,
+    }));
+}
