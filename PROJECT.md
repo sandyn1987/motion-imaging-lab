@@ -2,7 +2,7 @@
 
 - 仕様版: 0.4（合意済みの基本仕様）
 - 初回実装対象: アプリ Ver.0.1
-- 状態: Ver.0.1 の計測基盤を実装。iPhone Safari の実機受入は未検証。
+- 状態: Ver.0.1 の動作確認を受け、Ver.0.2 の演算基盤を実装。Ver.0.2 の iPhone Safari での実機受入は未検証。
 - 関連資料: `AGENTS.md`（開発規約）、`ARCHITECTURE.md`（技術設計）、`ROADMAP.md`（実装段階）、`IMPLEMENT_V0.1.md`（初回指示）
 
 ## 1. 目的

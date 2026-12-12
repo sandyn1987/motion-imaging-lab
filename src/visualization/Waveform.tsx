@@ -1,19 +1,25 @@
 import { useLayoutEffect, useRef } from 'react';
-import type { Axes, Quality } from '../core/samples';
+import type { Axes } from '../core/samples';
 import { GAP_MS } from '../core/time';
+import type { SignalPoint } from '../pipeline/contracts';
 
 export const axisColors = ['#007e77', '#ac571c', '#6d58ba'] as const;
 
-interface Point { tMs: number; seq: number; quality: Quality; axes: Axes }
+type Line = { color: string; dash: readonly number[] };
+type Overlay = Line & { points: readonly SignalPoint[] };
+
 interface Props {
   title: string;
   unit: string;
   labels: readonly [string, string, string];
   latest: Axes | undefined;
   enabled: readonly boolean[];
-  points: readonly Point[];
+  points: readonly SignalPoint[];
   start: number;
   end: number;
+  baseLine?: Line;
+  overlays?: readonly Overlay[];
+  showLatest?: boolean;
 }
 
 function formatAxis(value: number): string {
@@ -37,6 +43,7 @@ function draw(canvas: HTMLCanvasElement, props: Props): void {
   if (!ctx) return;
   ctx.setTransform(scale, 0, 0, scale, 0, 0);
   ctx.clearRect(0, 0, width, height);
+  ctx.setLineDash([]);
 
   const left = 55;
   const right = Math.max(left + 1, width - 15);
@@ -45,7 +52,8 @@ function draw(canvas: HTMLCanvasElement, props: Props): void {
   let min = 0;
   let max = 0;
   let drawable = false;
-  for (const point of props.points) {
+  const series = [{ points: props.points, line: props.baseLine }, ...(props.overlays ?? []).map((line) => ({ points: line.points, line }))];
+  for (const { points } of series) for (const point of points) {
     for (let axis = 0; axis < 3; axis++) {
       const value = point.axes[axis];
       if (value === null || !props.enabled[axis]) continue;
@@ -89,42 +97,45 @@ function draw(canvas: HTMLCanvasElement, props: Props): void {
     }
   }
 
-  for (let axis = 0; axis < 3; axis++) {
-    if (!props.enabled[axis]) continue;
-    ctx.strokeStyle = axisColors[axis];
-    ctx.fillStyle = axisColors[axis];
-    ctx.lineWidth = 1.55;
-    ctx.beginPath();
-    let previous: Point | undefined;
-    const dots: [number, number][] = [];
-    let isolated: [number, number] | null = null;
-    for (const point of props.points) {
-      const value = point.axes[axis];
-      if (value === null) {
-        if (isolated) dots.push(isolated);
-        isolated = null;
-        previous = undefined;
-        continue;
-      }
-      const x = xAt(point.tMs);
-      const y = yAt(value);
-      const dt = previous ? point.tMs - previous.tMs : 0;
-      if (!previous || point.quality === 'discontinuity' || dt <= 0 || dt > GAP_MS || point.seq !== previous.seq + 1) {
-        if (isolated) dots.push(isolated);
-        isolated = [x, y];
-        ctx.moveTo(x, y);
-      } else {
-        isolated = null;
-        ctx.lineTo(x, y);
-      }
-      previous = point;
-    }
-    if (isolated) dots.push(isolated);
-    ctx.stroke();
-    for (const [x, y] of dots) {
+  for (const { points, line } of series) {
+    ctx.setLineDash(line ? [...line.dash] : []);
+    for (let axis = 0; axis < 3; axis++) {
+      if (!props.enabled[axis]) continue;
+      ctx.strokeStyle = line?.color ?? axisColors[axis];
+      ctx.fillStyle = ctx.strokeStyle;
+      ctx.lineWidth = 1.55;
       ctx.beginPath();
-      ctx.arc(x, y, 1.9, 0, Math.PI * 2);
-      ctx.fill();
+      let previous: SignalPoint | undefined;
+      const dots: [number, number][] = [];
+      let isolated: [number, number] | null = null;
+      for (const point of points) {
+        const value = point.axes[axis];
+        if (value === null) {
+          if (isolated) dots.push(isolated);
+          isolated = null;
+          previous = undefined;
+          continue;
+        }
+        const x = xAt(point.tMs);
+        const y = yAt(value);
+        const dt = previous ? point.tMs - previous.tMs : 0;
+        if (!previous || point.quality === 'discontinuity' || dt <= 0 || dt > GAP_MS || point.seq !== previous.seq + 1) {
+          if (isolated) dots.push(isolated);
+          isolated = [x, y];
+          ctx.moveTo(x, y);
+        } else {
+          isolated = null;
+          ctx.lineTo(x, y);
+        }
+        previous = point;
+      }
+      if (isolated) dots.push(isolated);
+      ctx.stroke();
+      for (const [x, y] of dots) {
+        ctx.beginPath();
+        ctx.arc(x, y, 1.9, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
   }
 
@@ -156,11 +167,11 @@ export function Waveform(props: Props) {
     <article className="wave-card">
       <h3>{props.title} <span className="unit">{props.unit}</span></h3>
       <canvas ref={canvas} aria-label={`${props.title}の時系列グラフ（${props.unit}）`} role="img" />
-      <div className="latest" aria-label={`${props.title}の表示範囲末尾の値`}>
+      {props.showLatest !== false && <div className="latest" aria-label={`${props.title}の表示範囲末尾の値`}>
         {props.labels.map((axis, index) => props.enabled[index] && (
           <span key={axis}><b style={{ color: axisColors[index] }}>{axis}</b> {props.latest?.[index] == null ? '—' : formatAxis(props.latest[index])}</span>
         ))}
-      </div>
+      </div>}
     </article>
   );
 }

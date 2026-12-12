@@ -8,11 +8,12 @@ import { downloadFile, importFiles, metadataFromImport } from '../storage/files'
 import type { ImportedSession } from '../storage/files';
 import { format, SensorStatus } from './Diagnostics';
 import { Measurement } from './Measurement';
+import { PipelinePanel } from './PipelinePanel';
 import { CameraPanel, FilesPanel } from './SidePanels';
 import type { FileKind } from './SidePanels';
 
 const modes: Record<InputMode, string> = { device: '端末センサー', still: '疑似入力 · 静止', sine: '疑似入力 · 正弦波' };
-const tabs = { measure: '計測', camera: 'カメラ診断', files: '記録' };
+const tabs = { measure: '計測', processing: '演算', camera: 'カメラ診断', files: '記録' };
 
 export default function App() {
   const [lab] = useState(browserLab);
@@ -143,11 +144,12 @@ export default function App() {
         {error && <p className="notice error" role="alert">{error}</p>}
         {warning && <p className="notice" role="status">{warning}</p>}
         {!window.isSecureContext && <p className="notice">カメラと端末センサーには HTTPS が必要です。疑似入力とファイル読み込みを使用できます。</p>}
-        <nav className="mobile-nav" aria-label="ワークスペース">
+        <nav className="workspace-nav" aria-label="ワークスペース">
           {(Object.keys(tabs) as (keyof typeof tabs)[]).map((key) => <button key={key} aria-controls={key}
+            className={key === 'camera' || key === 'files' ? 'mobile-only' : undefined}
             aria-pressed={tab === key} onClick={() => setTab(key)}>{tabs[key]}</button>)}
         </nav>
-        <div className="workspace">
+        <div className={tab === 'processing' ? 'workspace processing-active' : 'workspace'}>
           <Measurement className={classFor('measure', 'measurement')} input={input} session={session}
             active={active} elapsed={elapsed} cursor={cursor} setCursor={setCursor} total={total} stats={stats} />
           <aside className="side-panels" aria-label="カメラと記録">
@@ -156,6 +158,9 @@ export default function App() {
             <FilesPanel className={classFor('files', 'panel files-panel')} lab={lab} active={active} importing={importing}
               input={input} recordings={recordings} total={total} onDownload={download} onImport={(files) => void loadFiles(files)} />
           </aside>
+        </div>
+        <div id="processing" hidden={tab !== 'processing'}>
+          <PipelinePanel visible={tab === 'processing'} recordings={recordings} elapsed={elapsed} live={active} />
         </div>
       </main>
     </>
