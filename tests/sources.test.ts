@@ -229,6 +229,41 @@ describe('measurement lifecycle', () => {
     lab.stopSensors();
   });
 
+  it('logs observed scrolling and receipt gaps without dropping or retiming motion events', () => {
+    let now = 100;
+    const env = sensorEnv({ now: () => now, motionApi: {} });
+    const lab = labWith(env);
+    const emitAt = (eventTimestamp: number) => {
+      const event = motion();
+      Object.defineProperty(event, 'timeStamp', { value: eventTimestamp });
+      env.target.dispatchEvent(event);
+    };
+    lab.selectMode('device');
+    lab.startSensors();
+    emitAt(100);
+    now += 20;
+    lab.observeScroll();
+    emitAt(120);
+    now += 480;
+    lab.observeScroll();
+    lab.checkScroll();
+    emitAt(140);
+    now += 20;
+    emitAt(160);
+    now += 180;
+    lab.checkScroll();
+    lab.stopSensors();
+    expect(lab.session?.motion.rows.map(({ tMs, callbackTMs }) => [tMs, callbackTMs])).toEqual([
+      [0, 0], [20, 20], [40, 500], [60, 520],
+    ]);
+    expect(lab.session?.diagnostics().motion.gaps).toBe(0);
+    expect(lab.session?.metadata().lastReceptionGaps).toEqual({ motion: { fromTMs: 20, toTMs: 500 }, orientation: null });
+    expect(lab.session?.markers.filter((mark) => mark.kind.startsWith('scroll-'))).toEqual([
+      { tMs: 20, kind: 'scroll-start', detail: undefined },
+      { tMs: 700, kind: 'scroll-end', detail: { lastScrollTMs: 500 } },
+    ]);
+  });
+
   it('keeps camera and sensor stops independent and segments comparison intervals', async () => {
     vi.useFakeTimers();
     const fake = mockVideo();

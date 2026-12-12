@@ -10,12 +10,17 @@ import { DISPLAY_CAPACITY, MAX_MARKERS, MAX_SAMPLES } from './limits';
 export type StreamId = 'motion' | 'orientation' | 'camera';
 export type SensorId = Exclude<StreamId, 'camera'>;
 export const csvNames = { motion: 'motion.csv', orientation: 'orientation.csv', camera: 'camera_frames.csv' } as const;
-export const APP_VERSION = '0.2.2';
+export const APP_VERSION = '0.2.3';
 
 export interface Recordings {
   readonly motion: readonly Sample<MotionValue>[];
   readonly orientation: readonly Sample<OrientationValue>[];
   readonly camera: readonly CameraFrame[];
+}
+
+interface ReceptionGap {
+  readonly fromTMs: number;
+  readonly toTMs: number;
 }
 
 class DisplayBuffer<T extends { tMs: number }> {
@@ -47,11 +52,17 @@ class SensorLog<T> {
   private previousCamera = false;
   private boundary = false;
   private comparisonBoundary = false;
+  private receptionGap: ReceptionGap | null = null;
 
   constructor(private readonly axes: (value: T) => readonly (number | null)[]) {}
 
+  get lastReceptionGap(): ReceptionGap | null { return this.receptionGap; }
+
   add(time: EventTime, value: T, camera: boolean): Sample<T> {
     const previous = this.rows.at(-1);
+    const fromTMs = previous?.callbackTMs;
+    const toTMs = time.callbackTMs;
+    if (fromTMs != null && toTMs !== null && toTMs - fromTMs > GAP_MS) this.receptionGap = { fromTMs, toTMs };
     const coverage = valueQuality(this.axes(value));
     const interval = classifyInterval(previous?.tMs, time.tMs, this.boundary ||
       (previous !== undefined && previous.timeSource !== time.timeSource));
@@ -208,6 +219,7 @@ export class Session {
         present: key !== 'camera' || recordings.camera.length > 0,
       }])),
       gapThresholdMs: GAP_MS,
+      lastReceptionGaps: { motion: this.motion.lastReceptionGap, orientation: this.orientation.lastReceptionGap },
       diagnostics: this.diagnostics(), comparison: this.comparison(),
       markers: this.markers, markerOverflow: this.markerOverflow, capacityReached: this.full,
       camera: {

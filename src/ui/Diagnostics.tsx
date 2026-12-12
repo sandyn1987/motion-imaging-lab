@@ -20,7 +20,9 @@ export function SensorStatus({ lab }: { lab: Lab }) {
       {keys.map((key) => {
         const { state, detail } = lab.permissions[key];
         const receipt = lab.receipt(key);
-        const values = lab.session?.[key].rows.at(-1);
+        const log = lab.session?.[key];
+        const values = log?.rows.at(-1);
+        const gap = log?.lastReceptionGap;
         const coverage = values && (key === 'motion'
           ? ('gyroDegS' in values.value && [...values.value.gyroDegS, ...values.value.accel, ...values.value.accelWithGravity])
           : ('angles' in values.value && values.value.angles));
@@ -33,7 +35,10 @@ export function SensorStatus({ lab }: { lab: Lab }) {
           data || null,
           values && 'qWorldFromDevice' in values.value && values.value.qWorldFromDevice === null ? '姿勢変換なし（角度欠損または範囲外）' : null,
         ].filter(Boolean);
-        return <p key={key}><b>{sensorNames[key]}</b> {notes.join(' · ')}</p>;
+        return <p key={key}><b>{sensorNames[key]}</b> {notes.join(' · ')}
+          {log && <> · {format(log.rows.length, 0)} 件</>}
+          {gap && <> · 直近の受信空白 {format(gap.toTMs - gap.fromTMs, 0)} ms（{format(gap.toTMs / 1000, 2)} s に再受信）</>}
+        </p>;
       })}
     </div>
   );

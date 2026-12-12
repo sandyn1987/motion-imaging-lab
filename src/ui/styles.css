@@ -82,9 +82,26 @@ button.stop:not(:disabled):hover { background: #f6d8cf; border-color: #c77560; }
 .seek input { flex: 1; min-width: 120px; }
 .wave-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
 .wave-card { border: 1px solid #e1e9e7; background: #fafcfb; padding: 10px; border-radius: 8px; min-width: 0; }
+.wave-card-heading, .wave-monitor-heading { display: flex; gap: 6px; align-items: center; justify-content: space-between; }
 .wave-card h3 { font-size: 13px; display: flex; justify-content: space-between; gap: 5px; }
 .unit, .subtle { font-family: var(--mono); font-size: 11px; color: var(--muted); font-weight: 500; }
 .wave-card canvas { width: 100%; height: 124px; display: block; margin-top: 3px; }
+.wave-monitor-button { min-height: 34px; padding: 4px 9px; font-size: 11px; white-space: nowrap; }
+.wave-monitor {
+  width: min(calc(100% - 24px), 900px);
+  max-height: calc(100dvh - 24px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+  touch-action: pinch-zoom;
+  color: var(--ink);
+  background: #fafcfb;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  padding: 14px;
+}
+.wave-monitor::backdrop { background: #142825a6; }
+.wave-card .wave-monitor canvas { height: clamp(90px, 44dvh, 340px); margin-top: 10px; }
+html:has(.wave-monitor[open]), html:has(.wave-monitor[open]) body { overflow: hidden; overscroll-behavior: none; }
 .latest { display: flex; gap: 6px 14px; min-height: 29px; flex-wrap: wrap; padding: 6px 3px 0; border-top: 1px solid #e6eeeb; font: 11px var(--mono); }
 .latest b { font-size: 12px; margin-right: 3px; }
 .table-wrap { width: 100%; overflow-x: auto; }

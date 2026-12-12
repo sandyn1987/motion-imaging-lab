@@ -11,6 +11,7 @@ import type { SensorId, SessionIdentity } from './session';
 
 const STREAMS = ['motion', 'orientation'] as const;
 const NO_EVENTS_MS = 2_000;
+const SCROLL_IDLE_MS = 200;
 const receiving = (state: SensorPermissions[SensorId]['state']) => state === 'granted' || state === 'implicit';
 
 export interface LiveOrientation {
@@ -37,6 +38,7 @@ export class Lab {
   private listeners = new Set<() => void>();
   private lastReceived: Partial<Record<SensorId, number>> = {};
   private silent = new Set<SensorId>();
+  private lastScrollTMs: number | null = null;
 
   constructor(
     private readonly env: SensorEnvironment,
@@ -142,6 +144,7 @@ export class Lab {
 
   stopSensors(reason = 'sensors-stop'): void {
     if (!this.sensorsActive) return;
+    this.finishScroll();
     this.sensorsActive = false;
     this.sensors.stop();
     this.stopSynthetic?.();
@@ -197,6 +200,7 @@ export class Lab {
     if (state === this.visibility) return;
     this.visibility = state;
     if (!this.active) return;
+    if (state === 'hidden') this.finishScroll();
     if (this.sensorsActive) this.orientationStartIndex = this.session?.orientation.rows.length ?? 0;
     this.session?.breakCapture();
     this.session?.mark(this.time, state === 'hidden' ? 'page-hidden' : 'page-visible');
@@ -205,6 +209,23 @@ export class Lab {
 
   handleScreenChange(): void {
     if (this.active) this.session?.mark(this.time, 'screen-angle', this.env.screenAngle());
+  }
+
+  observeScroll(): void {
+    if (!this.sensorsActive || !this.session || this.visibility === 'hidden') return;
+    const now = this.time;
+    if (this.lastScrollTMs === null) this.session.mark(now, 'scroll-start');
+    this.lastScrollTMs = now;
+  }
+
+  checkScroll(): void {
+    if (this.lastScrollTMs !== null && this.time - this.lastScrollTMs >= SCROLL_IDLE_MS) this.finishScroll();
+  }
+
+  private finishScroll(): void {
+    if (this.lastScrollTMs === null) return;
+    this.session?.mark(this.time, 'scroll-end', { lastScrollTMs: this.lastScrollTMs });
+    this.lastScrollTMs = null;
   }
 
   handlePageHide(): void {

@@ -67,17 +67,20 @@ export function PipelineComparison({ recordings, pipelines, views, start, end, l
         const scalar = signal.shape === 'scalar';
         const chosen = scalar ? 0 : axis;
         const title = scalar ? 'スカラー出力' : `${frameLabels[signal.frame]} · ${xyz[axis]}`;
+        const legend = (
+          <ul className="signal-legend" aria-label={`${title}の凡例と末尾の値`}>
+            {series.map(({ key, name, color, dash, points }) => (
+              <li key={key}><i style={{ borderColor: color, borderStyle: dash.length ? 'dashed' : 'solid' }} aria-hidden="true" />
+                <span>{name}</span><strong>{format(points.at(-1)?.axes[chosen], 4)}</strong></li>
+            ))}
+          </ul>
+        );
         return (
           <div key={`${signal.unit}:${signal.frame}:${signal.shape}`}>
             <Waveform title={title} unit={signal.unit} labels={xyz} latest={undefined} showLatest={false}
               enabled={[chosen === 0, chosen === 1, chosen === 2]} start={start} end={end}
-              points={base.points} baseLine={base} overlays={overlays} />
-            <ul className="signal-legend" aria-label={`${title}の凡例と末尾の値`}>
-              {series.map(({ key, name, color, dash, points }) => (
-                <li key={key}><i style={{ borderColor: color, borderStyle: dash.length ? 'dashed' : 'solid' }} aria-hidden="true" />
-                  <span>{name}</span><strong>{format(points.at(-1)?.axes[chosen], 4)}</strong></li>
-              ))}
-            </ul>
+              points={base.points} baseLine={base} overlays={overlays} monitorLegend={legend} />
+            {legend}
           </div>
         );
       })}

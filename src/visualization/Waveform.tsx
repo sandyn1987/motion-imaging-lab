@@ -1,4 +1,5 @@
-import { useLayoutEffect, useRef } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import type { Axes } from '../core/samples';
 import { GAP_MS } from '../core/time';
 import type { SignalPoint } from '../pipeline/contracts';
@@ -20,6 +21,7 @@ interface Props {
   baseLine?: Line;
   overlays?: readonly Overlay[];
   showLatest?: boolean;
+  monitorLegend?: ReactNode;
 }
 
 function formatAxis(value: number): string {
@@ -30,7 +32,7 @@ function formatAxis(value: number): string {
 function draw(canvas: HTMLCanvasElement, props: Props): void {
   const bounds = canvas.getBoundingClientRect();
   if (!bounds.width || !bounds.height) return;
-  const scale = window.devicePixelRatio || 1;
+  const scale = Math.min(window.devicePixelRatio || 1, 2);
   const width = bounds.width;
   const height = bounds.height;
   const pxWidth = Math.round(width * scale);
@@ -149,29 +151,79 @@ function draw(canvas: HTMLCanvasElement, props: Props): void {
   }
 }
 
-export function Waveform(props: Props) {
+function WaveformCanvas({ props, paused = false }: { props: Props; paused?: boolean }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const current = useRef(props);
-  useLayoutEffect(() => {
-    current.current = props;
-    if (canvas.current) draw(canvas.current, props);
-  }, [props]);
+  const requestDraw = useRef<(() => void) | null>(null);
   useLayoutEffect(() => {
     const element = canvas.current;
-    if (!element) return;
-    const observer = new ResizeObserver(() => draw(element, current.current));
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, []);
+    if (!element || paused) return;
+    let frame: number | null = null;
+    let visible = false;
+    const schedule = () => {
+      if (!visible || frame !== null) return;
+      frame = requestAnimationFrame(() => {
+        frame = null;
+        if (visible) draw(element, current.current);
+      });
+    };
+    const resize = new ResizeObserver(schedule);
+    const intersection = new IntersectionObserver(([entry]) => {
+      visible = entry.isIntersecting;
+      schedule();
+    });
+    requestDraw.current = schedule;
+    resize.observe(element);
+    intersection.observe(element);
+    return () => {
+      requestDraw.current = null;
+      resize.disconnect();
+      intersection.disconnect();
+      if (frame !== null) cancelAnimationFrame(frame);
+    };
+  }, [paused]);
+  useLayoutEffect(() => {
+    current.current = props;
+    requestDraw.current?.();
+  }, [props]);
+  return <canvas ref={canvas} aria-label={`${props.title}の時系列グラフ（${props.unit}）`} role="img" />;
+}
+
+function LatestValues({ props }: { props: Props }) {
+  if (props.showLatest === false) return null;
+  return (
+    <div className="latest" aria-label={`${props.title}の表示範囲末尾の値`}>
+      {props.labels.map((axis, index) => props.enabled[index] && (
+        <span key={axis}><b style={{ color: axisColors[index] }}>{axis}</b> {props.latest?.[index] == null ? '—' : formatAxis(props.latest[index])}</span>
+      ))}
+    </div>
+  );
+}
+
+export function Waveform(props: Props) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [monitor, setMonitor] = useState(false);
+  const supportsMonitor = typeof HTMLDialogElement !== 'undefined' && typeof HTMLDialogElement.prototype.showModal === 'function';
   return (
     <article className="wave-card">
-      <h3>{props.title} <span className="unit">{props.unit}</span></h3>
-      <canvas ref={canvas} aria-label={`${props.title}の時系列グラフ（${props.unit}）`} role="img" />
-      {props.showLatest !== false && <div className="latest" aria-label={`${props.title}の表示範囲末尾の値`}>
-        {props.labels.map((axis, index) => props.enabled[index] && (
-          <span key={axis}><b style={{ color: axisColors[index] }}>{axis}</b> {props.latest?.[index] == null ? '—' : formatAxis(props.latest[index])}</span>
-        ))}
-      </div>}
+      <div className="wave-card-heading">
+        <h3>{props.title} <span className="unit">{props.unit}</span></h3>
+        {supportsMonitor && <button type="button" className="wave-monitor-button" aria-label={`${props.title}（${props.unit}）を固定表示`}
+          onClick={() => { dialog.current?.showModal(); setMonitor(true); }}>固定表示</button>}
+      </div>
+      <WaveformCanvas props={props} paused={monitor} />
+      <LatestValues props={props} />
+      <dialog className="wave-monitor" ref={dialog} aria-label={`${props.title}の固定表示`} onClose={() => setMonitor(false)}>
+        <div className="wave-monitor-heading">
+          <h2>{props.title} <span className="unit">{props.unit}</span></h2>
+          <button type="button" onClick={() => dialog.current?.close()}>閉じる</button>
+        </div>
+        {monitor && <>
+          <WaveformCanvas props={props} />
+          <LatestValues props={props} />
+          {props.monitorLegend}
+        </>}
+      </dialog>
     </article>
   );
 }

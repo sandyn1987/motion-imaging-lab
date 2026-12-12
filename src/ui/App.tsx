@@ -30,7 +30,9 @@ export default function App() {
     const visible = () => lab.handleVisibility(document.visibilityState);
     const pageHide = () => lab.handlePageHide();
     const screenChange = () => lab.handleScreenChange();
+    const scroll = () => lab.observeScroll();
     document.addEventListener('visibilitychange', visible);
+    document.addEventListener('scroll', scroll, { capture: true, passive: true });
     window.addEventListener('pagehide', pageHide);
     const screenTarget = screen.orientation ?? window;
     const screenEvent = screen.orientation ? 'change' : 'orientationchange';
@@ -39,6 +41,7 @@ export default function App() {
     return () => {
       unsubscribe();
       document.removeEventListener('visibilitychange', visible);
+      document.removeEventListener('scroll', scroll, true);
       window.removeEventListener('pagehide', pageHide);
       screenTarget.removeEventListener(screenEvent, screenChange);
       pageHide();
@@ -50,6 +53,7 @@ export default function App() {
     if (!active) return;
     const timer = setInterval(() => {
       if (document.hidden) return;
+      lab.checkScroll();
       lab.checkReception();
       tick((n) => n + 1);
     }, 100);
