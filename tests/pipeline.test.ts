@@ -4,7 +4,7 @@ import type { Axes, MotionValue, OrientationValue, Quat, Sample } from '../src/c
 import type { Pipeline, Step } from '../src/pipeline/contracts';
 import { initialPipelines, readPresets, writePresets } from '../src/pipeline/presets';
 import { compilePipeline, PipelineRun } from '../src/pipeline/runtime';
-import { poseAt, qThreeFromDevice } from '../src/visualization/pose';
+import { livePoseView, qThreeFromDevice, recordedPoseAt } from '../src/visualization/pose';
 
 function motion(seq: number, tMs: number, axes: Axes, update: Partial<Sample<MotionValue>> = {}): Sample<MotionValue> {
   return {
@@ -195,20 +195,42 @@ describe('causal world-frame transform and pose display', () => {
     const transformed = multiplyQuaternion(multiplyQuaternion(q, v), [-q[0], -q[1], -q[2], q[3]]);
     transformed.forEach((value, index) => expect(value).toBeCloseTo([0, 1, 0, 0][index], 13));
     const rows = [pose(1, 0, 20), pose(2, 100, null)];
-    expect(poseAt(rows, 50, null)?.seq).toBe(1);
-    expect(poseAt(rows, 110, null)?.value.qWorldFromDevice).toBeNull();
-    expect(poseAt(rows, 500, null)).toBeUndefined();
+    expect(recordedPoseAt(rows, 50)?.seq).toBe(1);
+    expect(recordedPoseAt(rows, 110)?.value.qWorldFromDevice).toBeNull();
+    expect(recordedPoseAt(rows, 500)).toBeUndefined();
   });
 
-  it('holds a live observation during silence and uses new rows without crossing a restart or hiding missing angles', () => {
+  it('shows the last valid live observation with a reason during a gap, restart or missing angles', () => {
     const first = pose(1, 100, 20);
     const missing = pose(2, 2200, null);
     const latest = pose(3, 2400, 40);
-    expect(poseAt([first], 2100, 0)).toBe(first);
-    expect(poseAt([first], 2100, 1)).toBeUndefined();
-    expect(poseAt([first, missing], 2300, 0)).toBe(missing);
-    expect(poseAt([first, missing, latest], 2500, 1)).toBe(latest);
-    expect(poseAt([latest], 2399, 0)).toBeUndefined();
+    const current = { latest: first, lastValid: first, tMs: 2100, awaitingUpdate: false, silent: true, permission: null };
+    expect(livePoseView(current)).toMatchObject({ observation: first, held: true, ageMs: 2000 });
+    expect(livePoseView({ ...current, awaitingUpdate: true })).toMatchObject({
+      observation: first, held: true, detail: '新しい観測を待機中',
+    });
+    expect(livePoseView({ ...current, latest: missing, tMs: 2300 })).toMatchObject({
+      observation: first, held: true, detail: '姿勢角が欠損', ageMs: 2200,
+    });
+    expect(livePoseView({ ...current, latest, lastValid: latest, tMs: 2500 })).toMatchObject({
+      observation: latest, held: false, detail: null, ageMs: 100,
+    });
+  });
+
+  it('distinguishes missing angles, unavailable permission and absence of events before a first pose', () => {
+    const empty = { latest: undefined, lastValid: undefined, tMs: 100, awaitingUpdate: true, silent: false, permission: null };
+    expect(livePoseView(empty)).toMatchObject({ observation: undefined, unavailable: '姿勢イベント待ち' });
+    expect(livePoseView({ ...empty, silent: true })).toMatchObject({ unavailable: '姿勢イベント未受信' });
+    expect(livePoseView({ ...empty, latest: pose(1, 50, null), awaitingUpdate: false })).toMatchObject({
+      observation: undefined, detail: '姿勢角が欠損',
+    });
+    expect(livePoseView({ ...empty, latest: pose(1, 50, 360), awaitingUpdate: false })).toMatchObject({
+      observation: undefined, detail: '姿勢角を変換できません',
+    });
+    const previous = pose(1, 50, 10);
+    expect(livePoseView({ ...empty, latest: previous, lastValid: previous, permission: { state: 'denied' } })).toMatchObject({
+      blocked: true, observation: undefined,
+    });
   });
 });
 

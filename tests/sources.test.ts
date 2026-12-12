@@ -3,6 +3,7 @@ import { Lab } from '../src/recording/lab';
 import { CameraPreview } from '../src/sources/camera';
 import { BrowserSensors } from '../src/sources/sensors';
 import type { SensorEnvironment } from '../src/sources/sensors';
+import { livePoseView } from '../src/visualization/pose';
 
 const later = () => Promise.resolve().then(() => Promise.resolve());
 
@@ -182,31 +183,50 @@ describe('measurement lifecycle', () => {
     expect(lab.session?.motion.rows).toHaveLength(1);
   });
 
-  it('starts a new live pose window after returning to the foreground or restarting sensors', () => {
+  it('keeps the last live pose through page recovery and restarts in the same session, then clears it on reset', () => {
     let now = 10;
     const env = sensorEnv({ now: () => now, orientationApi: {} });
     const lab = labWith(env);
-    const orient = () => env.target.dispatchEvent(Object.assign(new Event('deviceorientation'), {
-      alpha: 30, beta: 20, gamma: 10, absolute: false,
+    const orient = (alpha: number | null) => env.target.dispatchEvent(Object.assign(new Event('deviceorientation'), {
+      alpha, beta: 20, gamma: 10, absolute: false,
     }));
     lab.selectMode('device');
     lab.handleVisibility('visible');
     lab.startSensors();
-    expect(lab.liveOrientationStartIndex).toBe(0);
-    orient();
+    expect(lab.liveOrientation).toMatchObject({ awaitingUpdate: true, lastValid: undefined });
+    orient(30);
     now += 2500;
     lab.checkReception();
-    expect(lab.liveOrientationStartIndex).toBe(0);
+    expect(lab.liveOrientation).toMatchObject({ awaitingUpdate: false, silent: true, lastValid: { seq: 1 } });
     lab.handleVisibility('hidden');
-    expect(lab.liveOrientationStartIndex).toBeNull();
-    orient();
+    expect(lab.liveOrientation).toBeNull();
+    orient(null);
     lab.handleVisibility('visible');
-    expect(lab.liveOrientationStartIndex).toBe(2);
-    orient();
+    expect(lab.liveOrientation).toMatchObject({ awaitingUpdate: true, latest: { seq: 2 }, lastValid: { seq: 1 } });
     lab.stopSensors();
-    expect(lab.liveOrientationStartIndex).toBeNull();
+    expect(lab.liveOrientation).toBeNull();
     lab.startSensors();
-    expect(lab.liveOrientationStartIndex).toBe(3);
+    expect(lab.liveOrientation).toMatchObject({ awaitingUpdate: true, lastValid: { seq: 1 } });
+    orient(50);
+    expect(lab.liveOrientation).toMatchObject({ awaitingUpdate: false, lastValid: { seq: 3 } });
+    lab.stopSensors();
+    lab.reset();
+    lab.startSensors();
+    expect(lab.liveOrientation).toMatchObject({ awaitingUpdate: true, lastValid: undefined });
+    lab.stopSensors();
+  });
+
+  it('reads synthetic pose and time together even if collection advances before rendering', () => {
+    vi.useFakeTimers();
+    const lab = labWith(sensorEnv({ now: () => Date.now() }));
+    lab.startSensors();
+    const before = lab.liveOrientation!;
+    vi.advanceTimersByTime(120);
+    const after = lab.liveOrientation!;
+    expect(after.latest!.tMs).toBeGreaterThan(before.tMs);
+    expect(livePoseView(before)).toMatchObject({ observation: before.latest, held: false });
+    expect(livePoseView(after)).toMatchObject({ observation: after.latest, held: false });
+    lab.stopSensors();
   });
 
   it('keeps camera and sensor stops independent and segments comparison intervals', async () => {

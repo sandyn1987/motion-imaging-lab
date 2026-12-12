@@ -5,7 +5,7 @@ import type { PermissionState } from '../sources/sensors';
 
 export const sensorNames = { motion: 'モーション', orientation: '端末姿勢', camera: 'カメラフレーム' };
 
-const permissionLabels: Record<PermissionState, string> = {
+export const permissionLabels: Record<PermissionState, string> = {
   idle: '未要求', requesting: '許可待ち', granted: '許可済み', implicit: '許可要求 API なし',
   denied: '許可が拒否されました', unsupported: 'API 非対応', insecure: 'HTTPS が必要', error: '許可の要求に失敗',
 };

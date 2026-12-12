@@ -1,12 +1,12 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
-import { GAP_MS } from '../core/time';
 import { MAX_PIPELINES } from '../pipeline/contracts';
 import type { Pipeline } from '../pipeline/contracts';
 import { initialPipelines, MAX_PRESET_BYTES, readPresets, writePresets } from '../pipeline/presets';
 import type { Recordings } from '../recording/session';
+import type { LiveOrientation } from '../recording/lab';
 import { downloadFile } from '../storage/files';
-import { poseAt } from '../visualization/pose';
-import { format } from './Diagnostics';
+import { livePoseView, poseAngleIssue, recordedPoseAt } from '../visualization/pose';
+import { format, permissionLabels } from './Diagnostics';
 import { PipelineComparison } from './PipelineComparison';
 import { PipelineEditor } from './PipelineEditor';
 import { usePipelineRuns } from './usePipelineRuns';
@@ -20,10 +20,10 @@ interface Props {
   recordings: Recordings | undefined;
   elapsed: number;
   live: boolean;
-  liveOrientationStartIndex: number | null;
+  liveOrientation: LiveOrientation | null;
 }
 
-export function PipelinePanel({ visible, recordings, elapsed, live, liveOrientationStartIndex }: Props) {
+export function PipelinePanel({ visible, recordings, elapsed, live, liveOrientation }: Props) {
   const [pipelines, setPipelines] = useState<readonly Pipeline[]>(initialPipelines);
   const [selected, setSelected] = useState(initialPipelines[0].id);
   const [windowMs, setWindowMs] = useState(10_000);
@@ -45,19 +45,18 @@ export function PipelinePanel({ visible, recordings, elapsed, live, liveOrientat
 
   const selectedPipeline = pipelines.find(({ id }) => id === selected) ?? pipelines[0];
   const selectedRun = views.find(({ definition }) => definition === selectedPipeline);
-  const poseTime = Math.min(end, elapsed);
-  const orientation = poseAt(recordings?.orientation ?? [], poseTime, liveOrientationStartIndex);
+  const livePose = liveOrientation ? livePoseView(liveOrientation) : null;
+  const orientation = livePose
+    ? livePose.observation
+    : recordedPoseAt(recordings?.orientation ?? [], Math.min(end, elapsed));
   const q = orientation?.value.qWorldFromDevice ?? null;
   const absolute = orientation?.value.absolute;
-  const ageMs = liveOrientationStartIndex !== null && orientation ? poseTime - orientation.tMs : null;
-  const held = ageMs !== null && ageMs > GAP_MS;
-  let poseStatus = liveOrientationStartIndex !== null ? '姿勢イベント待ち' : '姿勢データなし';
-  if (orientation && !q) {
-    poseStatus = orientation.value.angles.some((angle) => angle === null) ? '姿勢角が欠損' : '姿勢角を変換できません';
-  } else if (q) {
-    const reference = absolute === true ? '絶対属性あり' : absolute === false ? '相対姿勢' : '絶対属性不明';
-    poseStatus = held ? '最終観測を保持' : reference;
-  }
+  const ageMs = livePose?.ageMs ?? null;
+  const poseReference = absolute === true ? '絶対属性あり' : absolute === false ? '相対姿勢' : '絶対属性不明';
+  let poseStatus = q ? poseReference : poseAngleIssue(orientation) ?? '姿勢データなし';
+  if (livePose?.blocked && liveOrientation?.permission) poseStatus = permissionLabels[liveOrientation.permission.state];
+  else if (livePose?.held) poseStatus = '最終観測を保持';
+  else if (livePose) poseStatus = livePose.detail ?? livePose.unavailable ?? poseStatus;
   const atLimit = pipelines.length >= MAX_PIPELINES;
   const newId = () => {
     const used = new Set(pipelines.flatMap(({ id, steps }) => [
@@ -165,7 +164,9 @@ export function PipelinePanel({ visible, recordings, elapsed, live, liveOrientat
           <Suspense fallback={<div className="pose-canvas"><p>3D表示を準備中…</p></div>}><PoseCanvas q={q} /></Suspense>
           <div className="pose-readout">
             <span>画面側 +Z</span><span>長辺 +Y</span>
-            {q && held && <span>観測から {format(ageMs / 1000, 2)} 秒経過</span>}
+            {livePose?.held && ageMs !== null && <span>観測から {format(ageMs / 1000, 2)} 秒経過</span>}
+            {livePose?.held && livePose.detail && <span>{livePose.detail}</span>}
+            {liveOrientation && <span>姿勢イベント {format(liveOrientation.latest?.seq ?? 0, 0)} 件</span>}
             {q && <span className="quat-readout">q [x, y, z, w] = [{q.map((n) => format(n, 3)).join(', ')}]</span>}
           </div>
           <p className="hint">ブラウザが観測した端末姿勢です。赤・緑・青は X・Y・Z 軸を示します。</p>

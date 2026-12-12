@@ -1,9 +1,9 @@
-import type { EventTime, InputMode } from '../core/samples';
+import type { EventTime, InputMode, OrientationValue, Sample } from '../core/samples';
 import { eventTime } from '../core/time';
 import { CameraPreview } from '../sources/camera';
 import type { CameraStatus } from '../sources/camera';
 import { BrowserSensors, browserSensorEnvironment } from '../sources/sensors';
-import type { SensorEnvironment, SensorPermissions } from '../sources/sensors';
+import type { SensorEnvironment, SensorPermissions, StreamPermission } from '../sources/sensors';
 import { startSynthetic } from '../sources/synthetic';
 import { MAX_SAMPLES } from './limits';
 import { Session } from './session';
@@ -12,6 +12,15 @@ import type { SensorId, SessionIdentity } from './session';
 const STREAMS = ['motion', 'orientation'] as const;
 const NO_EVENTS_MS = 2_000;
 const receiving = (state: SensorPermissions[SensorId]['state']) => state === 'granted' || state === 'implicit';
+
+export interface LiveOrientation {
+  readonly latest: Sample<OrientationValue> | undefined;
+  readonly lastValid: Sample<OrientationValue> | undefined;
+  readonly tMs: number;
+  readonly awaitingUpdate: boolean;
+  readonly silent: boolean;
+  readonly permission: StreamPermission | null;
+}
 
 export class Lab {
   mode: InputMode = 'sine';
@@ -48,8 +57,19 @@ export class Lab {
     return !this.sensorsActive && !this.session?.motion.rows.length && !this.session?.orientation.rows.length;
   }
   get time(): number { return this.session ? this.env.now() - this.session.identity.sessionT0Ms : 0; }
-  get liveOrientationStartIndex(): number | null {
-    return this.sensorsActive && this.visibility !== 'hidden' ? this.orientationStartIndex : null;
+  get liveOrientation(): LiveOrientation | null {
+    const session = this.session;
+    if (!this.sensorsActive || !session || this.visibility === 'hidden') return null;
+    const rows = session.orientation.rows;
+    // Capture the row and clock together. The records can grow before React renders the child.
+    return {
+      latest: rows.at(-1),
+      lastValid: session.lastValidOrientation,
+      tMs: Math.max(this.time, session.lastTime),
+      awaitingUpdate: rows.length === this.orientationStartIndex,
+      silent: this.silent.has('orientation'),
+      permission: this.mode === 'device' ? this.permissions.orientation : null,
+    };
   }
 
   subscribe(listener: () => void): () => void {

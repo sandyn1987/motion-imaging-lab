@@ -10,7 +10,7 @@ import { DISPLAY_CAPACITY, MAX_MARKERS, MAX_SAMPLES } from './limits';
 export type StreamId = 'motion' | 'orientation' | 'camera';
 export type SensorId = Exclude<StreamId, 'camera'>;
 export const csvNames = { motion: 'motion.csv', orientation: 'orientation.csv', camera: 'camera_frames.csv' } as const;
-export const APP_VERSION = '0.2.1';
+export const APP_VERSION = '0.2.2';
 
 export interface Recordings {
   readonly motion: readonly Sample<MotionValue>[];
@@ -50,7 +50,7 @@ class SensorLog<T> {
 
   constructor(private readonly axes: (value: T) => readonly (number | null)[]) {}
 
-  add(time: EventTime, value: T, camera: boolean): void {
+  add(time: EventTime, value: T, camera: boolean): Sample<T> {
     const previous = this.rows.at(-1);
     const coverage = valueQuality(this.axes(value));
     const interval = classifyInterval(previous?.tMs, time.tMs, this.boundary ||
@@ -69,6 +69,7 @@ class SensorLog<T> {
     this.previousCamera = camera;
     this.boundary = false;
     this.comparisonBoundary = false;
+    return sample;
   }
 
   break(): void {
@@ -112,6 +113,7 @@ export class Session {
   private markerOverflow = 0;
   private cameraBoundary = false;
   private readonly cameraExtras: ReturnType<typeof frameExtras>[] = [];
+  private validOrientation: Sample<OrientationValue> | undefined;
   sensorMode: InputMode | null = null;
   lastCamera: Extract<CameraStatus, { state: 'playing' }> | null = null;
   lastTime = 0;
@@ -121,6 +123,7 @@ export class Session {
   get total(): number { return this.motion.rows.length + this.orientation.rows.length + this.camera.length; }
   get full(): boolean { return this.total >= this.limit; }
   get recordings(): Recordings { return { motion: this.motion.rows, orientation: this.orientation.rows, camera: this.camera }; }
+  get lastValidOrientation(): Sample<OrientationValue> | undefined { return this.validOrientation; }
 
   addMotion(time: EventTime, value: MotionValue, camera: boolean): void {
     if (this.full) return;
@@ -130,7 +133,8 @@ export class Session {
 
   addOrientation(time: EventTime, value: OrientationValue, camera: boolean): void {
     if (this.full) return;
-    this.orientation.add(time, value, camera);
+    const sample = this.orientation.add(time, value, camera);
+    if (sample.value.qWorldFromDevice !== null && sample.timeSource !== 'video-media') this.validOrientation = sample;
     this.lastTime = Math.max(this.lastTime, time.tMs);
   }
 
