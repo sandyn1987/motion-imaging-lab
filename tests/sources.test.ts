@@ -182,6 +182,33 @@ describe('measurement lifecycle', () => {
     expect(lab.session?.motion.rows).toHaveLength(1);
   });
 
+  it('starts a new live pose window after returning to the foreground or restarting sensors', () => {
+    let now = 10;
+    const env = sensorEnv({ now: () => now, orientationApi: {} });
+    const lab = labWith(env);
+    const orient = () => env.target.dispatchEvent(Object.assign(new Event('deviceorientation'), {
+      alpha: 30, beta: 20, gamma: 10, absolute: false,
+    }));
+    lab.selectMode('device');
+    lab.handleVisibility('visible');
+    lab.startSensors();
+    expect(lab.liveOrientationStartIndex).toBe(0);
+    orient();
+    now += 2500;
+    lab.checkReception();
+    expect(lab.liveOrientationStartIndex).toBe(0);
+    lab.handleVisibility('hidden');
+    expect(lab.liveOrientationStartIndex).toBeNull();
+    orient();
+    lab.handleVisibility('visible');
+    expect(lab.liveOrientationStartIndex).toBe(2);
+    orient();
+    lab.stopSensors();
+    expect(lab.liveOrientationStartIndex).toBeNull();
+    lab.startSensors();
+    expect(lab.liveOrientationStartIndex).toBe(3);
+  });
+
   it('keeps camera and sensor stops independent and segments comparison intervals', async () => {
     vi.useFakeTimers();
     const fake = mockVideo();

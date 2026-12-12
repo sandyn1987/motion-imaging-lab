@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { GAP_MS } from '../core/time';
 import { MAX_PIPELINES } from '../pipeline/contracts';
 import type { Pipeline } from '../pipeline/contracts';
 import { initialPipelines, MAX_PRESET_BYTES, readPresets, writePresets } from '../pipeline/presets';
@@ -19,9 +20,10 @@ interface Props {
   recordings: Recordings | undefined;
   elapsed: number;
   live: boolean;
+  liveOrientationStartIndex: number | null;
 }
 
-export function PipelinePanel({ visible, recordings, elapsed, live }: Props) {
+export function PipelinePanel({ visible, recordings, elapsed, live, liveOrientationStartIndex }: Props) {
   const [pipelines, setPipelines] = useState<readonly Pipeline[]>(initialPipelines);
   const [selected, setSelected] = useState(initialPipelines[0].id);
   const [windowMs, setWindowMs] = useState(10_000);
@@ -43,9 +45,19 @@ export function PipelinePanel({ visible, recordings, elapsed, live }: Props) {
 
   const selectedPipeline = pipelines.find(({ id }) => id === selected) ?? pipelines[0];
   const selectedRun = views.find(({ definition }) => definition === selectedPipeline);
-  const orientation = poseAt(recordings?.orientation ?? [], Math.min(end, elapsed), live);
+  const poseTime = Math.min(end, elapsed);
+  const orientation = poseAt(recordings?.orientation ?? [], poseTime, liveOrientationStartIndex);
   const q = orientation?.value.qWorldFromDevice ?? null;
   const absolute = orientation?.value.absolute;
+  const ageMs = liveOrientationStartIndex !== null && orientation ? poseTime - orientation.tMs : null;
+  const held = ageMs !== null && ageMs > GAP_MS;
+  let poseStatus = liveOrientationStartIndex !== null ? '姿勢イベント待ち' : '姿勢データなし';
+  if (orientation && !q) {
+    poseStatus = orientation.value.angles.some((angle) => angle === null) ? '姿勢角が欠損' : '姿勢角を変換できません';
+  } else if (q) {
+    const reference = absolute === true ? '絶対属性あり' : absolute === false ? '相対姿勢' : '絶対属性不明';
+    poseStatus = held ? '最終観測を保持' : reference;
+  }
   const atLimit = pipelines.length >= MAX_PIPELINES;
   const newId = () => {
     const used = new Set(pipelines.flatMap(({ id, steps }) => [
@@ -148,11 +160,12 @@ export function PipelinePanel({ visible, recordings, elapsed, live }: Props) {
         </section>
         <section className="panel pose-panel" aria-labelledby="pose-heading">
           <div className="panel-heading"><h2 id="pose-heading">端末の3D姿勢</h2>
-            <span className="status">{!q ? '姿勢データなし' : absolute === true ? '絶対属性あり' : absolute === false ? '相対姿勢' : '絶対属性不明'}</span>
+            <span className="status">{poseStatus}</span>
           </div>
           <Suspense fallback={<div className="pose-canvas"><p>3D表示を準備中…</p></div>}><PoseCanvas q={q} /></Suspense>
           <div className="pose-readout">
             <span>画面側 +Z</span><span>長辺 +Y</span>
+            {q && held && <span>観測から {format(ageMs / 1000, 2)} 秒経過</span>}
             {q && <span className="quat-readout">q [x, y, z, w] = [{q.map((n) => format(n, 3)).join(', ')}]</span>}
           </div>
           <p className="hint">ブラウザが観測した端末姿勢です。赤・緑・青は X・Y・Z 軸を示します。</p>

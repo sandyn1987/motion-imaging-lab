@@ -27,7 +27,9 @@ export function SensorStatus({ lab }: { lab: Lab }) {
         const data = coverage && coverage.every((axis) => axis === null) ? '全軸欠損' :
           coverage && coverage.some((axis) => axis === null) ? '一部の軸が欠損' : '';
         const notes = [permissionLabels[state], detail,
-          receipt === 'waiting' ? 'イベント待ち' : receipt === 'silent' ? 'イベント未受信・中断' : receipt === 'receiving' ? '受信中' : null,
+          receipt === 'waiting' ? 'イベント待ち' : receipt === 'silent'
+            ? key === 'orientation' ? '新しいイベントなし' : 'イベント未受信・中断'
+            : receipt === 'receiving' ? '受信中' : null,
           data || null,
           values && 'qWorldFromDevice' in values.value && values.value.qWorldFromDevice === null ? '姿勢変換なし（角度欠損または範囲外）' : null,
         ].filter(Boolean);

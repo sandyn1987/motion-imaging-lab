@@ -9,10 +9,14 @@ export function qThreeFromDevice(worldFromDevice: Quat): Quat {
   return multiplyQuaternion(qThreeFromWorld, worldFromDevice);
 }
 
-export function poseAt(rows: readonly Sample<OrientationValue>[], tMs: number, live: boolean): Sample<OrientationValue> | undefined {
-  if (live) {
+export function poseAt(
+  rows: readonly Sample<OrientationValue>[], tMs: number, liveFromIndex: number | null,
+): Sample<OrientationValue> | undefined {
+  if (liveFromIndex !== null) {
+    if (rows.length <= liveFromIndex) return;
     const latest = rows.at(-1);
-    if (latest && latest.tMs <= tMs && tMs - latest.tMs <= GAP_MS && latest.timeSource !== 'video-media') return latest;
+    // Orientation can be reported on change. Silence alone does not invalidate the last observation.
+    if (latest && latest.tMs <= tMs && latest.timeSource !== 'video-media') return latest;
     return;
   }
   let match: Sample<OrientationValue> | undefined;

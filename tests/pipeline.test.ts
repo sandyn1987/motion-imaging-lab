@@ -189,15 +189,26 @@ describe('causal world-frame transform and pose display', () => {
     expect(live.rows[3].axes[1]).toBeCloseTo(0.02, 12);
   });
 
-  it('maps world +Z to Three +Y and skips missing or stale poses on the display', () => {
+  it('maps world +Z to Three +Y and preserves missing and stale poses when seeking', () => {
     const q = qThreeFromDevice([0, 0, 0, 1]);
     const v: Quat = [0, 0, 1, 0];
     const transformed = multiplyQuaternion(multiplyQuaternion(q, v), [-q[0], -q[1], -q[2], q[3]]);
     transformed.forEach((value, index) => expect(value).toBeCloseTo([0, 1, 0, 0][index], 13));
     const rows = [pose(1, 0, 20), pose(2, 100, null)];
-    expect(poseAt(rows, 50, false)?.seq).toBe(1);
-    expect(poseAt(rows, 110, false)?.value.qWorldFromDevice).toBeNull();
-    expect(poseAt(rows, 500, true)).toBeUndefined();
+    expect(poseAt(rows, 50, null)?.seq).toBe(1);
+    expect(poseAt(rows, 110, null)?.value.qWorldFromDevice).toBeNull();
+    expect(poseAt(rows, 500, null)).toBeUndefined();
+  });
+
+  it('holds a live observation during silence and uses new rows without crossing a restart or hiding missing angles', () => {
+    const first = pose(1, 100, 20);
+    const missing = pose(2, 2200, null);
+    const latest = pose(3, 2400, 40);
+    expect(poseAt([first], 2100, 0)).toBe(first);
+    expect(poseAt([first], 2100, 1)).toBeUndefined();
+    expect(poseAt([first, missing], 2300, 0)).toBe(missing);
+    expect(poseAt([first, missing, latest], 2500, 1)).toBe(latest);
+    expect(poseAt([latest], 2399, 0)).toBeUndefined();
   });
 });
 

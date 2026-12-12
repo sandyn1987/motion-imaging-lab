@@ -22,6 +22,7 @@ export class Lab {
   warning: string | null = null;
   private stopSynthetic: (() => void) | null = null;
   private sensorStartMs = 0;
+  private orientationStartIndex = 0;
   private readonly sensors: BrowserSensors;
   private visibility: string | null = null;
   private listeners = new Set<() => void>();
@@ -47,6 +48,9 @@ export class Lab {
     return !this.sensorsActive && !this.session?.motion.rows.length && !this.session?.orientation.rows.length;
   }
   get time(): number { return this.session ? this.env.now() - this.session.identity.sessionT0Ms : 0; }
+  get liveOrientationStartIndex(): number | null {
+    return this.sensorsActive && this.visibility !== 'hidden' ? this.orientationStartIndex : null;
+  }
 
   subscribe(listener: () => void): () => void {
     this.listeners.add(listener);
@@ -72,6 +76,7 @@ export class Lab {
     const session = this.ensureSession();
     session.sensorMode = this.mode;
     this.sensorStartMs = this.env.now();
+    this.orientationStartIndex = session.orientation.rows.length;
     this.lastReceived = {};
     this.silent.clear();
     this.sensorsActive = true;
@@ -172,6 +177,7 @@ export class Lab {
     if (state === this.visibility) return;
     this.visibility = state;
     if (!this.active) return;
+    if (this.sensorsActive) this.orientationStartIndex = this.session?.orientation.rows.length ?? 0;
     this.session?.breakCapture();
     this.session?.mark(this.time, state === 'hidden' ? 'page-hidden' : 'page-visible');
     this.changed();

@@ -160,7 +160,8 @@ export default function App() {
           </aside>
         </div>
         <div id="processing" hidden={tab !== 'processing'}>
-          <PipelinePanel visible={tab === 'processing'} recordings={recordings} elapsed={elapsed} live={active} />
+          <PipelinePanel visible={tab === 'processing'} recordings={recordings} elapsed={elapsed} live={active}
+            liveOrientationStartIndex={input ? null : lab.liveOrientationStartIndex} />
         </div>
       </main>
     </>
