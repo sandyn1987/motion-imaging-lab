@@ -1,11 +1,14 @@
-import { useRef } from 'react';
+import { lazy, Suspense, useRef, useState } from 'react';
 import type { Lab } from '../recording/lab';
 import { MAX_SAMPLES } from '../recording/limits';
 import { csvNames } from '../recording/session';
 import type { Recordings, StreamId } from '../recording/session';
 import { cameraRequest } from '../sources/camera';
 import type { ImportedSession } from '../storage/files';
+import type { MarkerRun } from '../vision/types';
 import { Comparison, format } from './Diagnostics';
+
+const CameraVision = lazy(() => import('./CameraVision'));
 
 interface CameraProps {
   className: string;
@@ -15,16 +18,21 @@ interface CameraProps {
   recordings: Recordings | undefined;
   onStart: () => void;
   comparison: Parameters<typeof Comparison>[0]['stats'];
+  acquire: boolean;
+  onMarkerRun: (run: MarkerRun) => void;
 }
 
-export function CameraPanel({ className, lab, importing, input, recordings, onStart, comparison }: CameraProps) {
+export function CameraPanel({ className, lab, importing, input, recordings, onStart, comparison, acquire, onMarkerRun }: CameraProps) {
   const video = useRef<HTMLVideoElement>(null);
+  const [visionOpen, setVisionOpen] = useState(false);
+  const [showVision, setShowVision] = useState(false);
   const camera = lab.cameraStatus;
   const running = camera.state === 'playing';
   const status = running ? (camera.muted ? '映像中断' : '取得中') : camera.state === 'starting' ? '許可・開始待ち' : '停止中';
   const settings = lab.session?.lastCamera?.settings;
   const facing = settings?.facingMode === 'environment' ? '背面' : settings?.facingMode === 'user' ? '前面' : settings?.facingMode;
   const lastFrame = recordings?.camera.at(-1);
+  const presentation = !input ? lab.session?.presentationDiagnostics : null;
   return (
     <section id="camera" className={className} aria-labelledby="camera-heading">
       <div className="panel-heading"><h2 id="camera-heading">カメラ診断</h2>
@@ -48,9 +56,23 @@ export function CameraPanel({ className, lab, importing, input, recordings, onSt
         {lastFrame && <>
           <div><dt>最終コールバック</dt><dd>{format(lastFrame.tMs, 2)} ms</dd></div>
           <div><dt>メディア時刻 / 提示フレーム</dt><dd>{format(lastFrame.mediaTimeS, 3)} s / {format(lastFrame.presentedFrames, 0)}</dd></div>
+          {presentation && <div><dt>提示番号の飛び / 同値</dt><dd>{presentation.compared > 0 ?
+            `${presentation.skipped} / ${presentation.repeated}` : '判定なし'}</dd></div>}
         </>}
       </dl>
+      {!!presentation?.compared && <p className="hint">連続したブラウザの提示番号の診断です。撮像時の欠落数は不明です。</p>}
       <Comparison stats={comparison} />
+      <details className="vision-disclosure" onToggle={(event) => {
+        const open = event.currentTarget.open;
+        setVisionOpen(open);
+        if (open) setShowVision(true);
+      }}>
+        <summary>内部校正・マーカー記録</summary>
+        {showVision && <Suspense fallback={<p className="hint">画像処理を準備中…</p>}>
+          <CameraVision video={video} identity={input ? undefined : lab.session?.identity}
+            playing={!input && running && !camera.muted} acquire={visionOpen && acquire} onRun={onMarkerRun} />
+        </Suspense>}
+      </details>
     </section>
   );
 }

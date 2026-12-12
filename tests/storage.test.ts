@@ -34,6 +34,20 @@ describe('recording interchange', () => {
     expect(parsed.rows).toEqual(session.recordings[key]);
   });
 
+  it('counts comparable presentation diagnostics across callbacks without bridging a camera interruption', () => {
+    const session = new Session(identity);
+    const frame = (t: number, presentedFrames: number) =>
+      session.addFrame(t, { mediaTime: (t - identity.sessionT0Ms) / 1000, presentedFrames, width: 640, height: 480 } as VideoFrameCallbackMetadata);
+    frame(110, 1);
+    frame(120, 4);
+    frame(130, 4);
+    session.breakCamera();
+    frame(140, 20);
+    frame(150, 21);
+    expect(session.presentationDiagnostics).toEqual({ compared: 3, skipped: 2, repeated: 1 });
+    expect(session.metadata().camera.presentation).toEqual(session.presentationDiagnostics);
+  });
+
   it('validates header, row location, numerics, order, and quaternion shape', () => {
     const { recordings } = fixture();
     expect(() => readCsv('seq,t_ms\n1,2')).toThrow('1行目');

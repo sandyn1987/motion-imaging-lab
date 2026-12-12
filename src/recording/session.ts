@@ -10,7 +10,7 @@ import { DISPLAY_CAPACITY, MAX_MARKERS, MAX_SAMPLES } from './limits';
 export type StreamId = 'motion' | 'orientation' | 'camera';
 export type SensorId = Exclude<StreamId, 'camera'>;
 export const csvNames = { motion: 'motion.csv', orientation: 'orientation.csv', camera: 'camera_frames.csv' } as const;
-export const APP_VERSION = '0.2.4';
+export const APP_VERSION = '0.3.0';
 
 export interface Recordings {
   readonly motion: readonly Sample<MotionValue>[];
@@ -123,6 +123,7 @@ export class Session {
   readonly markers: Marker[] = [];
   private markerOverflow = 0;
   private cameraBoundary = false;
+  private readonly presented = { compared: 0, skipped: 0, repeated: 0 };
   private readonly cameraExtras: ReturnType<typeof frameExtras>[] = [];
   private validOrientation: Sample<OrientationValue> | undefined;
   sensorMode: InputMode | null = null;
@@ -135,6 +136,7 @@ export class Session {
   get full(): boolean { return this.total >= this.limit; }
   get recordings(): Recordings { return { motion: this.motion.rows, orientation: this.orientation.rows, camera: this.camera }; }
   get lastValidOrientation(): Sample<OrientationValue> | undefined { return this.validOrientation; }
+  get presentationDiagnostics() { return { ...this.presented }; }
 
   addMotion(time: EventTime, value: MotionValue, camera: boolean): void {
     if (this.full) return;
@@ -157,7 +159,15 @@ export class Session {
       seq: this.camera.length + 1, tMs, mediaTimeS: finite(info.mediaTime), presentedFrames: finite(info.presentedFrames),
       widthPx: finite(info.width), heightPx: finite(info.height),
     };
-    const interval = classifyInterval(this.camera.at(-1)?.tMs, tMs, this.cameraBoundary);
+    const previous = this.camera.at(-1);
+    const interval = classifyInterval(previous?.tMs, tMs, this.cameraBoundary);
+    if (!this.cameraBoundary && previous && tMs > previous.tMs && previous.presentedFrames !== null && frame.presentedFrames !== null &&
+      Number.isSafeInteger(previous.presentedFrames) && Number.isSafeInteger(frame.presentedFrames) && frame.presentedFrames >= previous.presentedFrames) {
+      const delta = frame.presentedFrames - previous.presentedFrames;
+      this.presented.compared++;
+      if (delta === 0) this.presented.repeated++;
+      else this.presented.skipped += delta - 1;
+    }
     this.camera.push(frame);
     this.cameraExtras.push(frameExtras(frame.seq, this.identity.sessionT0Ms, info));
     this.cameraStats.add(valueQuality([frame.mediaTimeS, frame.presentedFrames, frame.widthPx, frame.heightPx]), interval);
@@ -226,6 +236,7 @@ export class Session {
         request: cameraRequest,
         lastStatus: this.lastCamera,
         frameExtras: this.cameraExtras,
+        presentation: this.presentationDiagnostics,
         clock: 't_ms and *TMs are relative to sessionT0Ms; media_time_s uses the media clock',
       },
     };

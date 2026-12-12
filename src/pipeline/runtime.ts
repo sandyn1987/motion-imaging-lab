@@ -1,71 +1,11 @@
 import { valueQuality } from '../core/samples';
-import type { Axes, MotionValue, OrientationValue, Sample } from '../core/samples';
-import { classifyInterval } from '../core/time';
+import type { Axes } from '../core/samples';
+import { PoseMatcher, sensorInterval, supportedSensorClock } from '../core/sensorAlignment';
 import { DISPLAY_CAPACITY } from '../recording/limits';
 import type { Recordings } from '../recording/session';
 import { missingAxes, modules, outputSignal, processor, validateParams } from '../processors/signal';
 import { MAX_STEPS, sourceAxes, sourceSignal } from './contracts';
 import type { Pipeline, SignalPoint, SourceId } from './contracts';
-
-export const POSE_MAX_AGE_MS = 100;
-
-function stepInterval(previous: Sample<unknown> | undefined, current: Sample<unknown>) {
-  return classifyInterval(previous?.tMs, current.tMs, current.quality === 'discontinuity' ||
-    (previous !== undefined && (previous.seq + 1 !== current.seq || previous.timeSource !== current.timeSource)));
-}
-
-const supportedClock = (sample: Sample<unknown>) => sample.timeSource !== 'video-media';
-
-class PoseMatcher {
-  private index = 0;
-  private candidate: Sample<OrientationValue> | undefined;
-  private previous: Sample<OrientationValue> | undefined;
-  private orientationArrival = -Infinity;
-  private motionArrival = -Infinity;
-  private motionBarrier = -Infinity;
-  private segment = 0;
-
-  match(rows: Recordings['orientation'], point: Sample<MotionValue>, boundary: boolean) {
-    const arrival = point.callbackTMs;
-    if (arrival === null || arrival < point.tMs || !supportedClock(point)) {
-      this.motionBarrier = this.motionArrival;
-      return { q: null, segment: this.segment };
-    }
-    if (arrival < this.motionArrival) {
-      this.motionBarrier = this.motionArrival;
-      return { q: null, segment: this.segment };
-    }
-    this.motionArrival = arrival;
-    if (boundary) this.motionBarrier = arrival;
-
-    // Ties do not encode order in separate CSVs. Require strictly earlier reception.
-    while (this.index < rows.length) {
-      const row = rows[this.index];
-      const received = row.callbackTMs;
-      if (received !== null && received >= arrival) break;
-      if (received === null && row.tMs > point.tMs) break;
-      const interval = stepInterval(this.previous, row);
-      if (interval.kind !== 'valid' || !row.value.qWorldFromDevice || !this.previous?.value.qWorldFromDevice ||
-        row.value.absolute !== this.previous.value.absolute) this.segment++;
-      if (received === null || received < row.tMs || received < this.orientationArrival || !supportedClock(row)) {
-        this.candidate = undefined;
-        this.segment++;
-      } else {
-        this.orientationArrival = received;
-        this.candidate = row;
-      }
-      this.previous = row;
-      this.index++;
-    }
-
-    const candidate = this.candidate;
-    const age = candidate ? point.tMs - candidate.tMs : Infinity;
-    const q = candidate && (candidate.callbackTMs ?? -Infinity) >= this.motionBarrier &&
-      candidate.timeSource === point.timeSource && age >= 0 && age <= POSE_MAX_AGE_MS
-      ? candidate.value.qWorldFromDevice : null;
-    return { q, segment: this.segment };
-  }
-}
 
 export function compilePipeline(definition: Pipeline) {
   if (definition.steps.length > MAX_STEPS) throw new Error(`演算は最大 ${MAX_STEPS} 件です。`);
@@ -126,11 +66,11 @@ export class PipelineRun {
     for (let index = this.rows.length; index < end; index++) {
       const point = this.data.motion[index];
       const previous = this.data.motion[index - 1];
-      const interval = stepInterval(previous, point);
-      const usable = supportedClock(point);
+      const interval = sensorInterval(previous, point);
+      const usable = supportedSensorClock(point);
       const seconds = interval.kind === 'valid' ? interval.dtMs / 1_000 : null;
       const boundary = (interval.kind !== 'valid' && interval.kind !== 'first') || seconds === 0;
-      const dt = !boundary && previous && supportedClock(previous) && usable ? seconds : null;
+      const dt = !boundary && previous && supportedSensorClock(previous) && usable ? seconds : null;
       const pose = this.matcher?.match(this.data.orientation, point, boundary);
       const raw = (source: SourceId) => usable ? sourceAxes(point.value, source) : missingAxes;
       let current = { axes: raw(this.definition.source), boundary };
