@@ -45,17 +45,21 @@ export function SensorStatus({ lab }: { lab: Lab }) {
 }
 
 type DiagnosticsData = Record<keyof typeof sensorNames, StreamStatistics>;
+export const diagnosticStreams = ['motion', 'orientation', 'camera'] as const;
 
 // Whole-session statistics are separate from the 10 Hz rendering data.
-export function Diagnostics({ stats }: { stats: DiagnosticsData | undefined }) {
-  const keys = ['motion', 'orientation', 'camera'] as const;
+export function Diagnostics({ stats, onMonitor }: { stats: DiagnosticsData | undefined; onMonitor?: () => void }) {
   return (
     <section className="panel stats-panel" aria-labelledby="diagnostics-heading">
-      <div className="panel-heading"><h2 id="diagnostics-heading">取得統計</h2><span className="subtle">全記録</span></div>
+      <div className="panel-heading"><h2 id="diagnostics-heading">取得統計</h2>
+        <div className="panel-actions"><span className="subtle">全記録</span>
+          {onMonitor && <button type="button" className="wave-monitor-button" aria-label="取得統計を固定表示" onClick={onMonitor}>固定表示</button>}
+        </div>
+      </div>
       <div className="table-wrap">
         <table>
           <thead><tr><th scope="col">ストリーム</th><th scope="col">件数</th><th scope="col">周波数<br />(Hz)</th><th scope="col">中央値<br />(ms)</th><th scope="col">標準偏差<br />(ms)</th><th scope="col">最小 / 最大<br />(ms)</th><th scope="col">ギャップ / 逆行・同値 / 境界</th><th scope="col">欠損 / 部分欠損</th></tr></thead>
-          <tbody>{keys.map((key) => {
+          <tbody>{diagnosticStreams.map((key) => {
             const s = stats?.[key];
             return <tr key={key}><th scope="row">{sensorNames[key]}</th><td>{format(s?.count ?? 0, 0)}</td>
               <td>{format(s?.hz)}</td><td>{format(s?.medianMs)}</td><td>{format(s?.deviationMs)}</td>
@@ -68,6 +72,21 @@ export function Diagnostics({ stats }: { stats: DiagnosticsData | undefined }) {
       <p className="hint">周期は連続したサンプル間の実測間隔から計算します。250 ms 超をギャップとして数えます。失われた件数は不明です。</p>
     </section>
   );
+}
+
+export function FixedStatistics({ stats }: { stats: StreamStatistics | undefined }) {
+  const metrics = [
+    ['件数', format(stats?.count ?? 0, 0)],
+    ['周波数 (Hz)', format(stats?.hz)],
+    ['周期中央値 (ms)', format(stats?.medianMs)],
+    ['周期の標準偏差 (ms)', format(stats?.deviationMs)],
+    ['最小 / 最大 (ms)', `${format(stats?.minMs)} / ${format(stats?.maxMs)}`],
+    ['ギャップ / 逆行・同値 / 境界', `${stats?.gaps ?? 0} / ${stats?.nonIncreasing ?? 0} / ${stats?.boundaries ?? 0}`],
+    ['欠損 / 部分欠損', `${stats?.missing ?? 0} / ${stats?.partial ?? 0}`],
+  ];
+  return <dl className="monitor-stats">
+    {metrics.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
+  </dl>;
 }
 
 type ComparisonData = Record<'alone' | 'concurrent', Record<SensorId, StreamStatistics>>;

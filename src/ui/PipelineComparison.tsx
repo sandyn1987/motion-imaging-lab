@@ -2,7 +2,7 @@ import type { Recordings } from '../recording/session';
 import { DISPLAY_CAPACITY } from '../recording/limits';
 import { sameSignal, sourceAxes, sourceSignal, sources } from '../pipeline/contracts';
 import type { Pipeline, Signal, SignalPoint } from '../pipeline/contracts';
-import { Waveform } from '../visualization/Waveform';
+import type { WaveformProps } from '../visualization/Waveform';
 import { format } from './Diagnostics';
 import type { usePipelineRuns } from './usePipelineRuns';
 
@@ -31,7 +31,14 @@ interface Props {
   axis: 0 | 1 | 2;
 }
 
-export function PipelineComparison({ recordings, pipelines, views, start, end, live, axis }: Props) {
+interface ComparisonChart {
+  readonly id: string;
+  readonly props: WaveformProps;
+  readonly legend: ReactNode;
+  readonly scalar: boolean;
+}
+
+export function comparisonCharts({ recordings, pipelines, views, start, end, live, axis }: Props): ComparisonChart[] {
   const groups: Group[] = [];
   function add(signal: Signal, series: Series) {
     let group = groups.find((item) => sameSignal(item.signal, signal));
@@ -60,30 +67,29 @@ export function PipelineComparison({ recordings, pipelines, views, start, end, l
     });
   });
 
-  return (
-    <div className="pipeline-plots">
-      {groups.map(({ signal, series }) => {
-        const [base, ...overlays] = series;
-        const scalar = signal.shape === 'scalar';
-        const chosen = scalar ? 0 : axis;
-        const title = scalar ? 'スカラー出力' : `${frameLabels[signal.frame]} · ${xyz[axis]}`;
-        const legend = (
-          <ul className="signal-legend" aria-label={`${title}の凡例と末尾の値`}>
-            {series.map(({ key, name, color, dash, points }) => (
-              <li key={key}><i style={{ borderColor: color, borderStyle: dash.length ? 'dashed' : 'solid' }} aria-hidden="true" />
-                <span>{name}</span><strong>{format(points.at(-1)?.axes[chosen], 4)}</strong></li>
-            ))}
-          </ul>
-        );
-        return (
-          <div key={`${signal.unit}:${signal.frame}:${signal.shape}`}>
-            <Waveform title={title} unit={signal.unit} labels={xyz} latest={undefined} showLatest={false}
-              enabled={[chosen === 0, chosen === 1, chosen === 2]} start={start} end={end}
-              points={base.points} baseLine={base} overlays={overlays} monitorLegend={legend} />
-            {legend}
-          </div>
-        );
-      })}
-    </div>
-  );
+  return groups.map(({ signal, series }) => {
+    const [base, ...overlays] = series;
+    const scalar = signal.shape === 'scalar';
+    const chosen = scalar ? 0 : axis;
+    const title = scalar ? 'スカラー出力' : `${frameLabels[signal.frame]} · ${xyz[axis]}`;
+    const legend = (
+      <ul className="signal-legend" aria-label={`${title}の凡例と末尾の値`}>
+        {series.map(({ key, name, color, dash, points }) => (
+          <li key={key}><i style={{ borderColor: color, borderStyle: dash.length ? 'dashed' : 'solid' }} aria-hidden="true" />
+            <span>{name}</span><strong>{format(points.at(-1)?.axes[chosen], 4)}</strong></li>
+        ))}
+      </ul>
+    );
+    return {
+      id: `${signal.unit}:${signal.frame}:${signal.shape}`,
+      props: {
+        title, unit: signal.unit, labels: xyz, latest: undefined, showLatest: false,
+        enabled: [chosen === 0, chosen === 1, chosen === 2], start, end,
+        points: base.points, baseLine: base, overlays,
+      },
+      legend,
+      scalar,
+    };
+  });
 }
+import type { ReactNode } from 'react';

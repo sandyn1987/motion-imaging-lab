@@ -1,5 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react';
-import type { ReactNode } from 'react';
+import { useLayoutEffect, useRef } from 'react';
 import type { Axes } from '../core/samples';
 import { GAP_MS } from '../core/time';
 import type { SignalPoint } from '../pipeline/contracts';
@@ -9,7 +8,7 @@ export const axisColors = ['#007e77', '#ac571c', '#6d58ba'] as const;
 type Line = { color: string; dash: readonly number[] };
 type Overlay = Line & { points: readonly SignalPoint[] };
 
-interface Props {
+export interface WaveformProps {
   title: string;
   unit: string;
   labels: readonly [string, string, string];
@@ -21,7 +20,6 @@ interface Props {
   baseLine?: Line;
   overlays?: readonly Overlay[];
   showLatest?: boolean;
-  monitorLegend?: ReactNode;
 }
 
 function formatAxis(value: number): string {
@@ -29,7 +27,7 @@ function formatAxis(value: number): string {
   return size >= 1e5 || (size > 0 && size < 0.01) ? value.toExponential(1) : String(Number(value.toFixed(2)));
 }
 
-function draw(canvas: HTMLCanvasElement, props: Props): void {
+function draw(canvas: HTMLCanvasElement, props: WaveformProps): void {
   const bounds = canvas.getBoundingClientRect();
   if (!bounds.width || !bounds.height) return;
   const scale = Math.min(window.devicePixelRatio || 1, 2);
@@ -151,7 +149,7 @@ function draw(canvas: HTMLCanvasElement, props: Props): void {
   }
 }
 
-function WaveformCanvas({ props, paused = false }: { props: Props; paused?: boolean }) {
+function WaveformCanvas({ props, paused = false }: { props: WaveformProps; paused?: boolean }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const current = useRef(props);
   const requestDraw = useRef<(() => void) | null>(null);
@@ -189,7 +187,7 @@ function WaveformCanvas({ props, paused = false }: { props: Props; paused?: bool
   return <canvas ref={canvas} aria-label={`${props.title}の時系列グラフ（${props.unit}）`} role="img" />;
 }
 
-function LatestValues({ props }: { props: Props }) {
+function LatestValues({ props }: { props: WaveformProps }) {
   if (props.showLatest === false) return null;
   return (
     <div className="latest" aria-label={`${props.title}の表示範囲末尾の値`}>
@@ -200,30 +198,26 @@ function LatestValues({ props }: { props: Props }) {
   );
 }
 
-export function Waveform(props: Props) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const [monitor, setMonitor] = useState(false);
-  const supportsMonitor = typeof HTMLDialogElement !== 'undefined' && typeof HTMLDialogElement.prototype.showModal === 'function';
+export function WaveformDisplay({ props, paused }: { props: WaveformProps; paused?: boolean }) {
+  return <>
+    <WaveformCanvas props={props} paused={paused} />
+    <LatestValues props={props} />
+  </>;
+}
+
+export function Waveform({ props, paused, onMonitor }: {
+  props: WaveformProps;
+  paused?: boolean;
+  onMonitor?: () => void;
+}) {
   return (
     <article className="wave-card">
       <div className="wave-card-heading">
         <h3>{props.title} <span className="unit">{props.unit}</span></h3>
-        {supportsMonitor && <button type="button" className="wave-monitor-button" aria-label={`${props.title}（${props.unit}）を固定表示`}
-          onClick={() => { dialog.current?.showModal(); setMonitor(true); }}>固定表示</button>}
+        {onMonitor && <button type="button" className="wave-monitor-button" aria-label={`${props.title}（${props.unit}）を固定表示`}
+          onClick={onMonitor}>固定表示</button>}
       </div>
-      <WaveformCanvas props={props} paused={monitor} />
-      <LatestValues props={props} />
-      <dialog className="wave-monitor" ref={dialog} aria-label={`${props.title}の固定表示`} onClose={() => setMonitor(false)}>
-        <div className="wave-monitor-heading">
-          <h2>{props.title} <span className="unit">{props.unit}</span></h2>
-          <button type="button" onClick={() => dialog.current?.close()}>閉じる</button>
-        </div>
-        {monitor && <>
-          <WaveformCanvas props={props} />
-          <LatestValues props={props} />
-          {props.monitorLegend}
-        </>}
-      </dialog>
+      <WaveformDisplay props={props} paused={paused} />
     </article>
   );
 }

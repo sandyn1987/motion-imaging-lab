@@ -1,8 +1,11 @@
 import { useMemo, useState } from 'react';
 import type { Session } from '../recording/session';
 import type { ImportedSession } from '../storage/files';
-import { axisColors, Waveform } from '../visualization/Waveform';
-import { Diagnostics, format } from './Diagnostics';
+import { axisColors, Waveform, WaveformDisplay } from '../visualization/Waveform';
+import type { WaveformProps } from '../visualization/Waveform';
+import { diagnosticStreams, Diagnostics, FixedStatistics, format, sensorNames } from './Diagnostics';
+import { MonitorPages } from './FixedMonitor';
+import type { MonitorSlot } from './FixedMonitor';
 
 const xyz = ['X', 'Y', 'Z'] as const;
 const angles = ['α', 'β', 'γ'] as const;
@@ -17,9 +20,12 @@ interface Props {
   setCursor: (value: number | null) => void;
   total: number;
   stats: Parameters<typeof Diagnostics>[0]['stats'];
+  monitor?: MonitorSlot;
+  monitorOpen: boolean;
+  onMonitor?: (page: string) => void;
 }
 
-export function Measurement({ className, input, session, elapsed, active, cursor, setCursor, total, stats }: Props) {
+export function Measurement({ className, input, session, elapsed, active, cursor, setCursor, total, stats, monitor, monitorOpen, onMonitor }: Props) {
   const [windowMs, setWindowMs] = useState(10_000);
   const [axes, setAxes] = useState([true, true, true]);
   const latestEnd = Math.max(windowMs, elapsed);
@@ -44,6 +50,15 @@ export function Measurement({ className, input, session, elapsed, active, cursor
   const motionPlot = (key: 'gyroRadS' | 'accel' | 'accelWithGravity') =>
     view.motion.map(({ tMs, seq, quality, value }) => ({ tMs, seq, quality, axes: value[key] }));
   const graphProps = { enabled: axes, start, end };
+  const waveforms: { id: string; props: WaveformProps }[] = [
+    { id: 'gyro', props: { ...graphProps, title: '角速度', unit: 'rad/s', labels: xyz, points: motionPlot('gyroRadS'), latest: motion?.gyroRadS } },
+    { id: 'orientation', props: { ...graphProps, title: '端末姿勢', unit: '°', labels: angles,
+      points: view.orientation.map(({ tMs, seq, quality, value }) => ({ tMs, seq, quality, axes: value.angles })),
+      latest: view.orientation.at(-1)?.value.angles } },
+    { id: 'accel', props: { ...graphProps, title: '加速度', unit: 'm/s²', labels: xyz, points: motionPlot('accel'), latest: motion?.accel } },
+    { id: 'accel-g', props: { ...graphProps, title: '加速度（重力あり）', unit: 'm/s²', labels: xyz,
+      points: motionPlot('accelWithGravity'), latest: motion?.accelWithGravity } },
+  ];
   return (
     <div id="measure" className={className}>
       <section className="panel wave-panel" aria-labelledby="wave-heading">
@@ -65,14 +80,19 @@ export function Measurement({ className, input, session, elapsed, active, cursor
           <input type="range" min={windowMs} max={latestEnd} step="any" value={end} onChange={(e) => setCursor(Number(e.currentTarget.value))} />
         </label>}
         <div className="wave-grid">
-          <Waveform {...graphProps} title="角速度" unit="rad/s" labels={xyz} points={motionPlot('gyroRadS')} latest={motion?.gyroRadS} />
-          <Waveform {...graphProps} title="端末姿勢" unit="°" labels={angles} latest={view.orientation.at(-1)?.value.angles}
-            points={view.orientation.map(({ tMs, seq, quality, value }) => ({ tMs, seq, quality, axes: value.angles }))} />
-          <Waveform {...graphProps} title="加速度" unit="m/s²" labels={xyz} points={motionPlot('accel')} latest={motion?.accel} />
-          <Waveform {...graphProps} title="加速度（重力あり）" unit="m/s²" labels={xyz} points={motionPlot('accelWithGravity')} latest={motion?.accelWithGravity} />
+          {waveforms.map(({ id, props }) => <Waveform key={id} props={props} paused={monitorOpen}
+            onMonitor={onMonitor && (() => onMonitor(id))} />)}
         </div>
       </section>
-      <Diagnostics stats={stats} />
+      <Diagnostics stats={stats} onMonitor={onMonitor && (() => onMonitor('stats:motion'))} />
+      {monitor && <MonitorPages slot={monitor} pages={[
+        ...waveforms.map(({ id, props }) => ({
+          id, title: `${props.title} · ${props.unit}`, content: <WaveformDisplay props={props} />,
+        })),
+        ...diagnosticStreams.map((key) => ({
+          id: `stats:${key}`, title: `取得統計 · ${sensorNames[key]}`, content: <FixedStatistics stats={stats?.[key]} />,
+        })),
+      ]} />}
     </div>
   );
 }

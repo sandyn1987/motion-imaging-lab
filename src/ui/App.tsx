@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { inputModes } from '../core/samples';
 import type { InputMode } from '../core/samples';
 import { browserLab } from '../recording/lab';
@@ -7,6 +7,8 @@ import { writeCsv } from '../storage/csv';
 import { downloadFile, importFiles, metadataFromImport } from '../storage/files';
 import type { ImportedSession } from '../storage/files';
 import { format, SensorStatus } from './Diagnostics';
+import { FixedMonitor } from './FixedMonitor';
+import type { MonitorDestination, MonitorSection, MonitorSlot } from './FixedMonitor';
 import { Measurement } from './Measurement';
 import { PipelinePanel } from './PipelinePanel';
 import { CameraPanel, FilesPanel } from './SidePanels';
@@ -24,6 +26,9 @@ export default function App() {
   const [importing, setImporting] = useState(false);
   const [error, setError] = useState('');
   const [cursor, setCursor] = useState<number | null>(null);
+  const [monitor, setMonitor] = useState<MonitorDestination | null>(null);
+  const [monitorContainer, setMonitorContainer] = useState<HTMLDivElement | null>(null);
+  const monitorDialog = useRef<HTMLDialogElement>(null);
 
   useEffect(() => {
     const unsubscribe = lab.subscribe(() => update((n) => n + 1));
@@ -76,6 +81,23 @@ export default function App() {
   const importLabel = originalKind === 'synthetic' ? '読み込んだ疑似入力' : originalKind === 'browser-api' ? '読み込んだ端末入力' : '読み込んだデータ';
   const classFor = (key: keyof typeof tabs, base: string) => tab === key ? base : `${base} mobile-inactive`;
   const warning = input ? input.warning : lab.warning;
+  const canMonitor = typeof HTMLDialogElement !== 'undefined' && typeof HTMLDialogElement.prototype.showModal === 'function';
+  const monitorSlot: MonitorSlot | undefined = monitor && monitorContainer ? {
+    container: monitorContainer,
+    page: monitor.page,
+    select: (page) => setMonitor({ section: monitor.section, page }),
+  } : undefined;
+  const openMonitor = (section: MonitorSection, page?: string) => {
+    const dialog = monitorDialog.current;
+    if (!dialog) return;
+    if (!dialog.open) dialog.showModal();
+    setMonitor({ section, page });
+  };
+  const captureButton = !input && <button className={lab.sensorsActive ? 'stop' : 'primary'}
+    disabled={importing || !!session?.full} onClick={() => {
+      if (lab.sensorsActive) lab.stopSensors();
+      else { setCursor(null); lab.startSensors(); }
+    }}>{lab.sensorsActive ? '計測停止' : '計測開始'}</button>;
 
   async function loadFiles(files: File[]): Promise<void> {
     if (!files.length || lab.active || importing) return;
@@ -116,7 +138,10 @@ export default function App() {
       <main className="shell">
         <div className="workspace-heading">
           <h1>計測ワークスペース</h1>
-          <span className={`status ${active ? 'status-live' : ''}`} role="status"><i aria-hidden="true" />{captureLabel}</span>
+          <div className="workspace-actions">
+            <span className={`status ${active ? 'status-live' : ''}`} role="status"><i aria-hidden="true" />{captureLabel}</span>
+            {canMonitor && <button type="button" className="wave-monitor-button" onClick={() => openMonitor(tab === 'processing' ? 'processing' : 'measure')}>固定表示</button>}
+          </div>
         </div>
         <section className="panel controls" aria-label="計測の操作">
           <div className="input-field">
@@ -132,10 +157,7 @@ export default function App() {
           </div>
           <div className="control-buttons">
             {input ? <button onClick={() => { setInput(null); setCursor(null); setError(''); }}>ライブ計測に戻る</button> : <>
-              <button className={lab.sensorsActive ? 'stop' : 'primary'} disabled={importing || !!session?.full} onClick={() => {
-                if (lab.sensorsActive) lab.stopSensors();
-                else { setCursor(null); lab.startSensors(); }
-              }}>{lab.sensorsActive ? '計測停止' : '計測開始'}</button>
+              {captureButton}
               <button disabled={active || importing || !session} onClick={() => { lab.reset(); setCursor(null); setError(''); }}>リセット</button>
             </>}
           </div>
@@ -155,7 +177,9 @@ export default function App() {
         </nav>
         <div className={tab === 'processing' ? 'workspace processing-active' : 'workspace'}>
           <Measurement className={classFor('measure', 'measurement')} input={input} session={session}
-            active={active} elapsed={elapsed} cursor={cursor} setCursor={setCursor} total={total} stats={stats} />
+            active={active} elapsed={elapsed} cursor={cursor} setCursor={setCursor} total={total} stats={stats}
+            monitor={monitor?.section === 'measure' ? monitorSlot : undefined} monitorOpen={!!monitor}
+            onMonitor={canMonitor ? (page) => openMonitor('measure', page) : undefined} />
           <aside className="side-panels" aria-label="カメラと記録">
             <CameraPanel className={classFor('camera', 'panel camera-panel')} lab={lab} input={input}
               importing={importing} recordings={recordings} onStart={() => setCursor(null)} comparison={comparison} />
@@ -165,8 +189,18 @@ export default function App() {
         </div>
         <div id="processing" hidden={tab !== 'processing'}>
           <PipelinePanel visible={tab === 'processing'} recordings={recordings} elapsed={elapsed} live={active}
-            liveOrientation={tab === 'processing' && !input ? lab.liveOrientation : null} />
+            liveOrientation={!input && (tab === 'processing' || monitor?.section === 'processing') ? lab.liveOrientation : null}
+            monitor={monitor?.section === 'processing' ? monitorSlot : undefined} monitorOpen={!!monitor}
+            onMonitor={canMonitor ? (page) => openMonitor('processing', page) : undefined} />
         </div>
+        {canMonitor && <FixedMonitor dialogRef={monitorDialog} slotRef={setMonitorContainer} section={monitor?.section}
+          selectSection={(section) => { if (section !== monitor?.section) openMonitor(section); }}
+          close={() => monitorDialog.current?.close()}
+          onClose={() => { if (!monitorDialog.current?.open) setMonitor(null); }}
+          capture={captureButton && <>
+            <span>記録 {format(total, 0)} 件</span>
+            {captureButton}
+          </>} />}
       </main>
     </>
   );
