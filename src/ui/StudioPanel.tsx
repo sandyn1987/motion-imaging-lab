@@ -1,0 +1,265 @@
+import { useEffect, useRef, useState } from 'react';
+import { toRadians } from '../core/samples';
+import type { Lab } from '../recording/lab';
+import { APP_VERSION } from '../recording/session';
+import { densities, studio } from '../scenes/testStudio';
+import type { Density } from '../scenes/testStudio';
+import { CameraController } from '../simulation/cameraController';
+import type { MoveInput, RotationMode, Vec3 } from '../simulation/cameraController';
+import { aspect, clipping, createStudioRenderer, imageSize } from '../simulation/studioRenderer';
+import type { StudioSettings } from '../simulation/studioRenderer';
+import { livePoseView } from '../visualization/pose';
+import { format, permissionLabels } from './Diagnostics';
+import { MovementStick } from './MovementStick';
+
+const defaultSettings: StudioSettings = { fovDeg: 55, density: 'medium', moving: false };
+const keys = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'KeyQ', 'KeyE']);
+const densityLabels: Record<Density, string> = { low: '低', medium: '標準', high: '高' };
+type PreviewStatus = 'starting' | 'ready' | 'lost' | 'unsupported';
+type Shot = { name: string; imageUrl: string; metadataUrl: string };
+
+function readPose(lab: Lab) {
+  const feed = lab.liveOrientation;
+  const sessionId = lab.session?.identity.sessionId;
+  const pose = feed && livePoseView(feed);
+  const observation = sessionId && pose?.observation ? { sessionId, sample: pose.observation, held: pose.held } : null;
+  return { observation, feed, pose };
+}
+
+function revoke(shot: Shot | null): void {
+  if (!shot) return;
+  URL.revokeObjectURL(shot.imageUrl);
+  URL.revokeObjectURL(shot.metadataUrl);
+}
+
+export default function StudioPanel({ visible, lab, imported }: { visible: boolean; lab: Lab; imported: boolean }) {
+  const [controls] = useState(() => new CameraController(studio.initialCamera));
+  const [mode, setMode] = useState<RotationMode>('manual');
+  const [settings, setSettings] = useState(defaultSettings);
+  const [status, setStatus] = useState<PreviewStatus>('starting');
+  const [position, setPosition] = useState<Vec3>(controls.snapshot.positionM);
+  const [shot, setShot] = useState<Shot | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const viewport = useRef<HTMLDivElement>(null);
+  const renderer = useRef<ReturnType<typeof createStudioRenderer> | null>(null);
+  const settingRef = useRef(settings);
+  const shotRef = useRef<Shot | null>(null);
+  const pressed = useRef(new Set<string>());
+  const stick = useRef<MoveInput>({ right: 0, forward: 0, up: 0 });
+  const lookDrag = useRef<{ id: number; x: number; y: number } | null>(null);
+  const sceneTime = useRef(0);
+  const dirty = useRef(true);
+  const capturing = useRef(false);
+  const alive = useRef(false);
+
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; revoke(shotRef.current); shotRef.current = null; };
+  }, []);
+
+  useEffect(() => {
+    const host = viewport.current;
+    if (!visible || !host) return;
+    setStatus('starting');
+    let view: ReturnType<typeof createStudioRenderer>;
+    try {
+      view = createStudioRenderer(host, (next) => { dirty.current = true; setStatus(next); });
+    } catch {
+      setStatus('unsupported');
+      return;
+    }
+    renderer.current = view;
+    dirty.current = true;
+    setStatus('ready');
+    let animation = 0;
+    let last = 0;
+    let lastReadout = 0;
+    let positionChanged = false;
+    function release() {
+      pressed.current.clear();
+      stick.current = { right: 0, forward: 0, up: 0 };
+      lookDrag.current = null;
+      last = 0;
+    }
+    const releaseKeyboard = () => pressed.current.clear();
+    const animate = (now: number) => {
+      animation = window.requestAnimationFrame(animate);
+      if (document.hidden) return;
+      const dt = last ? (now - last) / 1000 : 0;
+      last = now;
+      const poseChanged = controls.mode === 'sensor' && controls.observe(readPose(lab).observation);
+      const has = (...codes: string[]) => Number(codes.some((code) => pressed.current.has(code)));
+      const input = {
+        right: stick.current.right + has('KeyD', 'ArrowRight') - has('KeyA', 'ArrowLeft'),
+        forward: stick.current.forward + has('KeyW', 'ArrowUp') - has('KeyS', 'ArrowDown'),
+        up: has('KeyE') - has('KeyQ'),
+      };
+      const moved = controls.move(input, dt);
+      positionChanged ||= moved;
+      const config = settingRef.current;
+      if (config.moving && dt > 0 && dt <= 0.1) sceneTime.current += dt;
+      if (dirty.current || poseChanged || moved || config.moving) {
+        view.render(controls, config, sceneTime.current);
+        dirty.current = false;
+      }
+      if (positionChanged && now - lastReadout >= 100) {
+        setPosition(controls.snapshot.positionM);
+        positionChanged = false;
+        lastReadout = now;
+      }
+    };
+    animation = window.requestAnimationFrame(animate);
+    window.addEventListener('blur', release);
+    document.addEventListener('visibilitychange', release);
+    host.addEventListener('blur', releaseKeyboard);
+    return () => {
+      window.cancelAnimationFrame(animation);
+      window.removeEventListener('blur', release);
+      document.removeEventListener('visibilitychange', release);
+      host.removeEventListener('blur', releaseKeyboard);
+      release();
+      renderer.current = null;
+      view.dispose();
+    };
+  }, [visible, controls, lab]);
+
+  function changeSettings(next: StudioSettings): void {
+    if (!next.moving && settings.moving) sceneTime.current = 0;
+    settingRef.current = next;
+    setSettings(next);
+    dirty.current = true;
+  }
+
+  function nudge(up: number): void {
+    controls.move({ right: 0, forward: 0, up }, 0.1);
+    setPosition(controls.snapshot.positionM);
+    dirty.current = true;
+  }
+
+  async function capture(): Promise<void> {
+    const view = renderer.current;
+    if (capturing.current || !view || status !== 'ready') return;
+    capturing.current = true;
+    setBusy(true);
+    setError('');
+    try {
+      const feed = readPose(lab);
+      controls.observe(feed.observation);
+      const stamp = new Date();
+      const name = `studio-${stamp.toISOString().replace(/[:.]/g, '-')}`;
+      const timeS = sceneTime.current;
+      const config = settingRef.current;
+      const { observation, ...pose } = controls.snapshot;
+      const observationHeld = Boolean(observation && (!feed.observation || feed.observation.held ||
+        observation.sessionId !== feed.observation.sessionId || observation.sample.seq !== feed.observation.sample.seq));
+      const metadata = {
+        schemaVersion: 1, appVersion: APP_VERSION, image: `${name}.png`, createdUtc: stamp.toISOString(),
+        sessionId: imported ? null : lab.session?.identity.sessionId ?? null,
+        sessionTimeMs: imported || !lab.session ? null : lab.time,
+        scene: { id: studio.id, version: studio.version, featureDensity: config.density, movingTarget: config.moving, elapsedS: timeS },
+        imageSize, projection: { type: 'perspective', verticalFovDeg: config.fovDeg, aspect,
+          horizontalFovDeg: 2 * Math.atan(aspect * Math.tan(toRadians(config.fovDeg) / 2)) * 180 / Math.PI, ...clipping },
+        camera: { coordinates: 'three-world', quaternionOrder: 'xyzw', ...pose },
+        orientationInput: observation ? {
+          sessionId: observation.sessionId, seq: observation.sample.seq, tMs: observation.sample.tMs,
+          timeSource: observation.sample.timeSource, absolute: observation.sample.value.absolute,
+          screenAngleDeg: observation.sample.value.screenAngleDeg, held: observationHeld,
+        } : null,
+      };
+      const png = await view.png(controls, config, timeS);
+      if (!alive.current) return;
+      const next = { name, imageUrl: URL.createObjectURL(png),
+        metadataUrl: URL.createObjectURL(new Blob([JSON.stringify(metadata, null, 2) + '\n'], { type: 'application/json' })) };
+      revoke(shotRef.current);
+      shotRef.current = next;
+      setShot(next);
+    } catch (cause) {
+      if (alive.current) setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      capturing.current = false;
+      if (alive.current) setBusy(false);
+    }
+  }
+
+  const { feed, pose } = mode === 'sensor' ? readPose(lab) : { feed: null, pose: null };
+  const tracking = mode === 'manual' ? '手動視点' :
+    !feed ? '計測を開始してください' : pose?.blocked && feed.permission ? permissionLabels[feed.permission.state] :
+      pose?.held ? '最終観測を保持' : pose?.observation ? '姿勢同期中' : pose?.detail ?? pose?.unavailable ?? '姿勢待ち';
+
+  return <section className="panel studio-panel" aria-labelledby="studio-heading">
+    <div className="studio-heading"><h2 id="studio-heading">模擬撮影</h2>
+      <span className="status" role="status">{tracking}</span></div>
+    <div className="studio-layout">
+      <div className="studio-view">
+        <div className="studio-viewport" ref={viewport} tabIndex={0} aria-label="仮想カメラのプレビュー"
+          onKeyDown={(event) => {
+            if (!keys.has(event.code) || event.ctrlKey || event.metaKey || event.altKey) return;
+            event.preventDefault();
+            pressed.current.add(event.code);
+          }}
+          onKeyUp={(event) => {
+            if (!pressed.current.delete(event.code)) return;
+            event.preventDefault();
+          }}
+          onPointerDown={(event) => {
+            event.currentTarget.focus({ preventScroll: true });
+            if (event.button !== 0 || mode !== 'manual' || lookDrag.current) return;
+            event.currentTarget.setPointerCapture(event.pointerId);
+            lookDrag.current = { id: event.pointerId, x: event.clientX, y: event.clientY };
+          }}
+          onPointerMove={(event) => {
+            const from = lookDrag.current;
+            if (!from || from.id !== event.pointerId) return;
+            if (controls.look((from.x - event.clientX) * 0.005, (event.clientY - from.y) * 0.005)) dirty.current = true;
+            from.x = event.clientX;
+            from.y = event.clientY;
+          }}
+          onLostPointerCapture={() => { lookDrag.current = null; }}>
+          {status !== 'ready' && <p role="status">{status === 'lost' ? 'WebGLの復帰を待っています。' :
+            status === 'unsupported' ? 'この環境ではWebGL 2を利用できません。' : 'シーンを読み込み中…'}</p>}
+        </div>
+        <div className="studio-readout">
+          <span>カメラ位置 XYZ · {position.map((value) => format(value, 2)).join(' / ')} m</span>
+          <span>PNG · {imageSize.width} × {imageSize.height}</span>
+        </div>
+        <div className="studio-shot">
+          <button className="primary" disabled={busy || status !== 'ready'} onClick={() => { void capture(); }}>
+            {busy ? '撮影中…' : '静止画を撮る'}
+          </button>
+          {shot && <>
+            <a href={shot.imageUrl} download={`${shot.name}.png`}>PNGを保存</a>
+            <a href={shot.metadataUrl} download={`${shot.name}.json`}>撮影情報を保存</a>
+          </>}
+        </div>
+        {error && <p className="notice error" role="alert">{error}</p>}
+      </div>
+      <div className="studio-controls">
+        <div className="studio-options">
+          <label>視点の操作<select value={mode} onChange={(event) => {
+            const value = event.target.value as RotationMode;
+            controls.setMode(value);
+            setMode(value);
+          }}><option value="manual">手動</option><option value="sensor">姿勢同期</option></select></label>
+          <label>垂直画角<select value={settings.fovDeg} onChange={(event) => changeSettings({ ...settings, fovDeg: Number(event.target.value) })}>
+            {[40, 55, 70].map((fov) => <option key={fov} value={fov}>{fov}°</option>)}
+          </select></label>
+          <label>特徴点密度<select value={settings.density} onChange={(event) => changeSettings({ ...settings, density: event.target.value as Density })}>
+            {densities.map((density) => <option key={density} value={density}>{densityLabels[density]}</option>)}
+          </select></label>
+          <label className="studio-motion"><input type="checkbox" checked={settings.moving}
+            onChange={(event) => changeSettings({ ...settings, moving: event.target.checked })} />動くターゲット</label>
+        </div>
+        <div className="studio-move">
+          <MovementStick onMove={(right, forward) => { stick.current = { right, forward, up: 0 }; }} />
+          <div><button onClick={() => nudge(1)}>上昇</button><button onClick={() => nudge(-1)}>下降</button></div>
+        </div>
+        <div className="studio-reset">
+          <button onClick={() => { controls.resetPosition(); setPosition(controls.snapshot.positionM); dirty.current = true; }}>位置をリセット</button>
+          <button onClick={() => { controls.resetRotation(); dirty.current = true; }}>向きをリセット</button>
+        </div>
+        <p className="hint">プレビュー上で WASD／矢印キーで水平移動、Q／Eで昇降。手動視点はドラッグで回転します。</p>
+      </div>
+    </div>
+  </section>;
+}

@@ -16,8 +16,9 @@ import { CameraPanel, FilesPanel } from './SidePanels';
 import type { FileKind } from './SidePanels';
 
 const modes: Record<InputMode, string> = { device: '端末センサー', still: '疑似入力 · 静止', sine: '疑似入力 · 正弦波' };
-const tabs = { measure: '計測', processing: '演算', camera: 'カメラ診断', files: '記録', translation: '並進評価' };
+const tabs = { measure: '計測', processing: '演算', camera: 'カメラ診断', files: '記録', translation: '並進評価', studio: '模擬撮影' };
 const TranslationPanel = lazy(() => import('./TranslationPanel'));
+const StudioPanel = lazy(() => import('./StudioPanel'));
 const mobileLayout = '(max-width: 900px), (hover: none) and (pointer: coarse) and (max-width: 1100px)';
 
 export default function App() {
@@ -26,6 +27,7 @@ export default function App() {
   const [, tick] = useState(0);
   const [tab, setTab] = useState<keyof typeof tabs>('measure');
   const [showTranslation, setShowTranslation] = useState(false);
+  const [showStudio, setShowStudio] = useState(false);
   const [markerRun, setMarkerRun] = useState<MarkerRun | null>(null);
   const [inputRevision, setInputRevision] = useState(0);
   const [input, setInput] = useState<ImportedSession | null>(null);
@@ -151,7 +153,7 @@ export default function App() {
           <h1>計測ワークスペース</h1>
           <div className="workspace-actions">
             <span className={`status ${active ? 'status-live' : ''}`} role="status"><i aria-hidden="true" />{captureLabel}</span>
-            {canMonitor && <button type="button" className="wave-monitor-button" onClick={() => openMonitor(tab === 'processing' ? 'processing' : 'measure')}>固定表示</button>}
+            {canMonitor && tab !== 'studio' && <button type="button" className="wave-monitor-button" onClick={() => openMonitor(tab === 'processing' ? 'processing' : 'measure')}>固定表示</button>}
           </div>
         </div>
         <section className="panel controls" aria-label="計測の操作">
@@ -187,9 +189,10 @@ export default function App() {
             aria-pressed={tab === key} onClick={() => {
               setTab(key);
               if (key === 'translation') setShowTranslation(true);
+              if (key === 'studio') setShowStudio(true);
             }}>{tabs[key]}</button>)}
         </nav>
-        <div hidden={tab === 'translation'}>
+        <div hidden={tab === 'translation' || tab === 'studio'}>
           <div className={tab === 'processing' ? 'workspace processing-active' : 'workspace'}>
             <Measurement className={classFor('measure', 'measurement')} input={input} session={session}
               active={active} elapsed={elapsed} cursor={cursor} setCursor={setCursor} total={total} stats={stats}
@@ -214,6 +217,9 @@ export default function App() {
         {showTranslation && <div hidden={tab !== 'translation'}><Suspense fallback={<p className="hint">並進評価を準備中…</p>}>
           <TranslationPanel key={input ? `import-${inputRevision}` : analysisSession ?? 'empty'}
             recordings={recordings} marker={currentMarker} active={active} sessionId={analysisSession} inputKind={sourceKind} />
+        </Suspense></div>}
+        {showStudio && <div id="studio" hidden={tab !== 'studio'}><Suspense fallback={<p className="hint">模擬撮影を準備中…</p>}>
+          <StudioPanel visible={tab === 'studio'} lab={lab} imported={!!input} />
         </Suspense></div>}
         {canMonitor && <FixedMonitor dialogRef={monitorDialog} slotRef={setMonitorContainer} section={monitor?.section}
           selectSection={(section) => { if (section !== monitor?.section) openMonitor(section); }}
