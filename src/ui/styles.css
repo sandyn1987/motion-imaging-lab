@@ -118,7 +118,8 @@ button.stop:not(:disabled):hover { background: #f6d8cf; border-color: #c77560; }
 .monitor-stats > div { padding: 4px 8px; background: #edf5f2; border-radius: 6px; }
 .monitor-stats dt { color: var(--muted); font-size: 11px; }
 .monitor-stats dd { font: 650 13px var(--mono); }
-html:has(.wave-monitor[open]), html:has(.wave-monitor[open]) body { overflow: hidden; overscroll-behavior: none; }
+html:has(.wave-monitor[open]), html:has(.wave-monitor[open]) body,
+html:has(.camera-workspace:modal), html:has(.camera-workspace:modal) body { overflow: hidden; overscroll-behavior: none; }
 @media (max-height: 460px) and (min-width: 560px) {
   .wave-monitor { max-height: calc(100dvh - 12px); padding: 8px; }
   .wave-monitor[open] { display: grid; grid-template: "header capture" auto "content content" auto / minmax(0, 1fr) auto; gap: 5px 12px; }
@@ -154,7 +155,43 @@ th:first-child { text-align: left; }
 .camera-icon { display: block; width: 32px; height: 23px; border: 2px solid #a0c4ba; border-radius: 5px; position: relative; }
 .camera-icon::before { content: ""; position: absolute; width: 7px; height: 7px; border: 2px solid #a0c4ba; border-radius: 50%; top: 4px; left: 9px; }
 .camera-icon::after { content: ""; position: absolute; top: -6px; width: 11px; height: 5px; left: 3px; border: 2px solid #a0c4ba; border-bottom: 0; border-radius: 3px 3px 0 0; }
-.camera-button, .import-button { width: 100%; margin-top: 10px; }
+.import-button { width: 100%; margin-top: 10px; }
+.camera-workspace {
+  position: static; box-sizing: border-box; width: 100%; max-width: none;
+  margin: 0; padding: 0; border: 0; color: var(--ink); background: transparent;
+}
+.camera-actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 9px; }
+.camera-actions .notice { flex: 1 0 100%; margin: 0; }
+.camera-fixed-heading { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.camera-fixed-tools:not([hidden]) { margin-top: 9px; }
+.camera-workspace:modal {
+  position: fixed; inset: 0; margin: auto; display: grid; gap: 8px;
+  grid-template: "heading" auto "video" minmax(84px, 1fr) "tools" auto "actions" auto / minmax(0, 1fr);
+  width: min(calc(100vw - 16px), 900px); height: min(calc(100dvh - 16px), 760px);
+  max-height: calc(100dvh - 16px); padding: 10px;
+  overflow: hidden; overscroll-behavior: contain;
+  background: #fafcfb; border: 1px solid var(--line); border-radius: 12px;
+}
+.camera-workspace::backdrop { background: #142825a6; }
+.camera-workspace:modal .camera-fixed-heading { grid-area: heading; }
+.camera-workspace:modal .video-shell { grid-area: video; aspect-ratio: auto; min-height: 0; }
+.camera-workspace:modal .camera-fixed-tools { grid-area: tools; min-width: 0; min-height: 0; margin: 0; }
+.camera-workspace:modal .camera-actions { grid-area: actions; margin: 0; }
+.camera-workspace:modal button { min-height: 38px; padding: 5px 9px; font-size: 13px; }
+.camera-workspace:modal .vision-fields input { font-size: 16px; }
+.vision-mode { display: flex; flex-wrap: wrap; gap: 5px; }
+.vision-mode button:last-child { margin-inline-start: auto; }
+.vision-buttons { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+.vision-settings .vision-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 6px; }
+.vision-controls .hint { margin-top: 4px; }
+.vision-controls .notice { margin: 6px 0 0; }
+@media (orientation: landscape) and (min-width: 560px) {
+  .camera-workspace:modal {
+    grid-template: "heading heading" auto "video tools" minmax(0, 1fr) "actions actions" auto /
+      minmax(0, 5fr) minmax(0, 4fr);
+  }
+  .camera-workspace:modal .camera-fixed-tools { overflow-y: auto; overscroll-behavior: contain; }
+}
 .camera-details { display: grid; gap: 7px; font-size: 11px; padding-top: 11px; }
 .camera-details > div { display: flex; justify-content: space-between; gap: 8px; }
 .camera-details dt { color: var(--muted); }
@@ -202,9 +239,7 @@ th:first-child { text-align: left; }
 .pose-canvas p { position: absolute; inset: 0; padding: 12px; display: grid; place-content: center; z-index: 1; font-size: 12px; }
 .pose-readout { display: flex; flex-wrap: wrap; gap: 6px 12px; margin-top: 9px; font-size: 11px; color: var(--muted); }
 .quat-readout { font-family: var(--mono); }
-.vision-disclosure { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
-.vision-disclosure summary { cursor: pointer; font-weight: 700; }
-.vision-controls h3, .translation-panel h3 { margin: 16px 0 6px; }
+.translation-panel h3 { margin: 16px 0 6px; }
 .translation-panel { padding: clamp(12px, 3vw, 26px); }
 .vision-fields { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: end; margin-top: 10px; }
 .vision-fields label, .reference-input, .file-input { display: grid; gap: 4px; font-size: 12px; min-width: 0; }

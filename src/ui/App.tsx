@@ -202,7 +202,7 @@ export default function App() {
               <CameraPanel className={classFor('camera', 'panel camera-panel')} lab={lab} input={input}
                 importing={importing} recordings={recordings} onStart={() => setCursor(null)} comparison={comparison}
                 acquire={!input && (tab === 'camera' || (tab === 'measure' && !matchMedia(mobileLayout).matches))}
-                onMarkerRun={setMarkerRun} />
+                onMarkerRun={setMarkerRun} capture={captureButton} />
               <FilesPanel className={classFor('files', 'panel files-panel')} lab={lab} active={active} importing={importing}
                 input={input} recordings={recordings} total={total} onDownload={download} onImport={(files) => void loadFiles(files)} />
             </aside>

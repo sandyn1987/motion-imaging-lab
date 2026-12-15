@@ -24,7 +24,10 @@ const poseLabels: Record<MarkerRow['status'], string> = {
 export default function CameraVision({ video, identity, playing, acquire, onRun }: Props) {
   const backend = useRef<VisionWorker | null>(null);
   const canvas = useRef<HTMLCanvasElement | null>(null);
+  const calibrationFile = useRef<HTMLInputElement>(null);
   const alive = useRef(false);
+  const [mode, setMode] = useState<'calibration' | 'marker'>('calibration');
+  const [setup, setSetup] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [views, setViews] = useState<CalibrationView[]>([]);
@@ -146,55 +149,82 @@ export default function CameraVision({ video, identity, playing, acquire, onRun 
     if (!playing || !acquire || !runAvailable) setRecording(false);
   }, [playing, acquire, runAvailable]);
 
+  function selectMode(next: typeof mode): void {
+    setMode(next);
+    setSetup(false);
+  }
+
   return <div className="vision-controls">
-    <h3>カメラ内部校正</h3>
-    <p className="hint">印刷した7×5 ChArUcoボードの1マスを測ります。距離、傾き、画面内の位置を変えて8枚以上取得します。</p>
-    <div className="pipeline-actions">
-      <button disabled={busy || recording} onClick={() => perform(() => pattern(null))}>ボードを保存</button>
-      <button disabled={!enabled || views.length >= maxCalibrationViews} onClick={() => perform(addView)}>校正ショットを追加</button>
-      <button disabled={busy || recording || !views.length} onClick={() => { setViews([]); setGeometry(null); }}>ショットをクリア</button>
-    </div>
-    <div className="vision-fields">
-      <label>マスの実測幅 (mm)<input type="number" min="3" max="1000" step="any" value={squareMm} onChange={(event) => setSquareMm(event.target.value)} /></label>
-      <button disabled={busy || recording || !geometry || views.length < minCalibrationViews} onClick={() => perform(async () => {
-        const next = await worker().request({ kind: 'calibrate', geometry: geometry!, squareM: Number(squareMm) / 1000, views });
-        if (alive.current) setCalibration(next);
-      })}>校正する ({views.length}/{maxCalibrationViews})</button>
-    </div>
-    {calibration && <p className="hint">校正済み · {calibration.geometry.width}×{calibration.geometry.height} px · RMS {format(calibration.rmsPx, 3)} px
+    <nav className="vision-mode monitor-sections" aria-label="カメラ作業の切り替え">
+      <button type="button" aria-pressed={mode === 'calibration'} onClick={() => selectMode('calibration')}>内部校正</button>
+      <button type="button" aria-pressed={mode === 'marker'} onClick={() => selectMode('marker')}>マーカー記録</button>
+      <button type="button" aria-controls="camera-vision-settings" aria-expanded={setup} onClick={() => setSetup(!setup)}>
+        {setup ? '操作へ戻る' : '設定'}
+      </button>
+    </nav>
+    {setup && <div id="camera-vision-settings" className="vision-settings">
+      {mode === 'calibration' ? <>
+        <div className="vision-fields">
+          <label>マスの実測幅 (mm)<input type="number" min="3" max="1000" step="any" value={squareMm} disabled={busy || recording}
+            onChange={(event) => setSquareMm(event.target.value)} /></label>
+        </div>
+        <div className="vision-buttons">
+          <button disabled={busy || recording} onClick={() => perform(() => pattern(null))}>ボードを保存</button>
+          <button disabled={busy || recording || !views.length} onClick={() => { setViews([]); setGeometry(null); }}>ショットをクリア</button>
+          <button disabled={!calibration || busy || recording}
+            onClick={() => downloadFile('camera_intrinsics.json', JSON.stringify(calibration, null, 2), 'application/json')}>校正を保存</button>
+          <button disabled={busy || recording} onClick={() => calibrationFile.current?.click()}>校正を読み込む</button>
+          <input ref={calibrationFile} hidden type="file" accept=".json,application/json" onChange={(event) => {
+            const file = event.target.files?.[0];
+            event.target.value = '';
+            if (!file) return;
+            perform(async () => {
+              if (file.size > 32_768) throw new Error('校正ファイルが32 KiBを超えています。');
+              const next = validateCalibration(JSON.parse(await file.text()));
+              if (alive.current) setCalibration(next);
+            });
+          }} />
+        </div>
+      </> : <>
+        <div className="vision-fields">
+          <label>ID (4×4, 0–49)<input type="number" min="0" max="49" value={markerId} disabled={recording}
+            onChange={(event) => setMarkerId(Math.max(0, Math.min(49, Math.trunc(Number(event.target.value)))))} /></label>
+          <label>黒枠の実測辺長 (mm)<input type="number" min="5" max="2000" step="any" value={markerMm} disabled={recording}
+            onChange={(event) => setMarkerMm(event.target.value)} /></label>
+        </div>
+        <div className="vision-buttons">
+          <button disabled={busy || recording} onClick={() => perform(() => pattern(markerId))}>マーカーを保存</button>
+        </div>
+      </>}
+    </div>}
+    {!setup && mode === 'calibration' && <>
+      <div className="vision-buttons">
+        <button className="primary" disabled={!enabled || views.length >= maxCalibrationViews}
+          onClick={() => perform(addView)}>校正ショットを追加</button>
+        <button disabled={busy || recording || !geometry || views.length < minCalibrationViews} onClick={() => perform(async () => {
+          const next = await worker().request({ kind: 'calibrate', geometry: geometry!, squareM: Number(squareMm) / 1000, views });
+          if (alive.current) setCalibration(next);
+        })}>校正する</button>
+      </div>
+      <p className="hint" role="status">校正ショット {views.length}/{maxCalibrationViews} 枚（最低{minCalibrationViews}枚）
+        {calibration && ` · 校正済み · RMS ${format(calibration.rmsPx, 3)} px`}</p>
+    </>}
+    {!setup && mode === 'marker' && <>
+      <div className="vision-buttons">
+        <button className={recordingHere ? 'stop' : 'primary'} disabled={!recordingHere && (!enabled || !calibration)}
+          onClick={() => recordingHere ? setRecording(false) : beginTracking()}>
+          {recordingHere ? '姿勢記録を停止' : '姿勢記録を開始'}</button>
+        <button disabled={!runAvailable || recording || !record?.rows.length}
+          onClick={() => downloadFile('marker_poses.json', JSON.stringify(record, null, 2), 'application/json')}>姿勢記録を保存</button>
+      </div>
+      {runAvailable && latest ? <p className="hint" role="status">{poseLabels[latest.status]} · 有効 {tracked}/{record?.rows.length} 件
+        {latest.positionM && ` · 位置 [${latest.positionM.map((value) => format(value, 3)).join(', ')}] m`}
+        {latest.reprojectionPx !== null && ` · 誤差 ${format(latest.reprojectionPx, 2)} px`}</p> :
+        <p className="hint">{calibration ? (recordingHere ? 'マーカーを検出中…' : `ID ${markerId} · 黒枠 ${markerMm || '未入力'} mm`) : '内部校正または校正ファイルの読み込みが必要です。'}</p>}
+    </>}
+    {setup && mode === 'calibration' && calibration && <p className="hint">{calibration.geometry.width}×{calibration.geometry.height} px · RMS {format(calibration.rmsPx, 3)} px
       {calibration.geometry.cameraId === null && ' · カメラID取得不可'}{calibration.geometry.zoom === null && ' · ズーム値取得不可'}</p>}
-    <div className="pipeline-actions">
-      <button disabled={!calibration || busy || recording} onClick={() => downloadFile('camera_intrinsics.json', JSON.stringify(calibration, null, 2), 'application/json')}>校正を保存</button>
-      <label className="file-input">校正を読み込む<input type="file" accept=".json,application/json" disabled={busy || recording}
-        onChange={(event) => {
-          const file = event.target.files?.[0];
-          event.target.value = '';
-          if (!file) return;
-          perform(async () => {
-            if (file.size > 32_768) throw new Error('校正ファイルが32 KiBを超えています。');
-            const next = validateCalibration(JSON.parse(await file.text()));
-            if (alive.current) setCalibration(next);
-          });
-        }} /></label>
-    </div>
-    <h3>ArUco姿勢記録</h3>
-    <div className="vision-fields">
-      <label>ID (4×4, 0–49)<input type="number" min="0" max="49" value={markerId} disabled={recording}
-        onChange={(event) => setMarkerId(Math.max(0, Math.min(49, Math.trunc(Number(event.target.value)))))} /></label>
-      <label>黒枠の実測辺長 (mm)<input type="number" min="5" max="2000" step="any" value={markerMm} disabled={recording}
-        onChange={(event) => setMarkerMm(event.target.value)} /></label>
-    </div>
-    <div className="pipeline-actions">
-      <button disabled={busy || recording} onClick={() => perform(() => pattern(markerId))}>マーカーを保存</button>
-      <button disabled={recordingHere ? false : !enabled || !calibration} onClick={() => recordingHere ? setRecording(false) : beginTracking()}>
-        {recordingHere ? '姿勢記録を停止' : '姿勢記録を開始'}</button>
-      <button disabled={!runAvailable || recording || !record?.rows.length}
-        onClick={() => downloadFile('marker_poses.json', JSON.stringify(record, null, 2), 'application/json')}>姿勢記録を保存</button>
-    </div>
     {busy && <p className="hint" role="status">画像処理中…</p>}
-    {runAvailable && latest && <p className="hint" role="status">{poseLabels[latest.status]} · 有効 {tracked}/{record?.rows.length} 件
-      {latest.positionM && ` · 位置 [${latest.positionM.map((value) => format(value, 3)).join(', ')}] m`}
-      {latest.reprojectionPx !== null && ` · 誤差 ${format(latest.reprojectionPx, 2)} px`}</p>}
     {error && <p className="notice error" role="alert">{error}</p>}
   </div>;
 }
