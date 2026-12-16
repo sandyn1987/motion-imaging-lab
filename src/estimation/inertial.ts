@@ -67,7 +67,7 @@ class Integration {
 /** Live arrays can grow. Each motion sample is evaluated once, using the same causal pose match as replay. */
 export class InertialRun {
   readonly rows: InertialRow[] = [];
-  private readonly matcher = new PoseMatcher();
+  private readonly matcher: PoseMatcher;
   private readonly baseline = new Integration();
   private readonly corrected = new Integration();
   private readonly zupt = new Integration();
@@ -78,7 +78,12 @@ export class InertialRun {
   private biasDurationMs = 0;
   private previousBiasSample: Vec3 | null = null;
 
-  constructor(private readonly recordings: Pick<Recordings, 'motion' | 'orientation'>) {}
+  constructor(
+    private readonly recordings: Pick<Recordings, 'motion' | 'orientation'>,
+    private readonly motionStart = 0, orientationStart = 0,
+  ) {
+    this.matcher = new PoseMatcher(orientationStart);
+  }
 
   private clearQuiet(): void {
     this.quietSince = null;
@@ -95,10 +100,10 @@ export class InertialRun {
   }
 
   advance(limit: number): boolean {
-    const end = Math.min(this.recordings.motion.length, this.rows.length + limit);
-    for (let index = this.rows.length; index < end; index++) {
+    const end = Math.min(this.recordings.motion.length, this.motionStart + this.rows.length + limit);
+    for (let index = this.motionStart + this.rows.length; index < end; index++) {
       const point = this.recordings.motion[index];
-      const previous = this.recordings.motion[index - 1];
+      const previous = index > this.motionStart ? this.recordings.motion[index - 1] : undefined;
       const interval = sensorInterval(previous, point);
       const usable = supportedSensorClock(point) && Number.isFinite(point.tMs);
       const dt = interval.kind === 'valid' && usable && previous && supportedSensorClock(previous) ? interval.dtMs / 1000 : null;
@@ -152,6 +157,6 @@ export class InertialRun {
         status: !this.bias ? 'calibrating' : stationary ? 'stationary' : 'moving',
       });
     }
-    return this.rows.length < this.recordings.motion.length;
+    return this.motionStart + this.rows.length < this.recordings.motion.length;
   }
 }

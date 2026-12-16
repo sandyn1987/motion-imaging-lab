@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { inputModes } from '../core/samples';
 import type { InputMode } from '../core/samples';
+import type { EstimatorId } from '../estimation/motionEstimator';
 import { browserLab } from '../recording/lab';
 import { APP_VERSION, csvNames } from '../recording/session';
 import { writeCsv } from '../storage/csv';
@@ -29,6 +30,8 @@ export default function App() {
   const [showTranslation, setShowTranslation] = useState(false);
   const [showStudio, setShowStudio] = useState(false);
   const [markerRun, setMarkerRun] = useState<MarkerRun | null>(null);
+  const [markerActive, setMarkerActive] = useState(false);
+  const [studioEstimator, setStudioEstimator] = useState<EstimatorId>('imu');
   const [inputRevision, setInputRevision] = useState(0);
   const [input, setInput] = useState<ImportedSession | null>(null);
   const [importing, setImporting] = useState(false);
@@ -90,6 +93,8 @@ export default function App() {
     session?.sensorMode === 'device' ? 'browser-api' : session?.sensorMode ? 'synthetic' : null;
   const analysisSession = input ? typeof input.metadata?.sessionId === 'string' ? input.metadata.sessionId : null : session?.identity.sessionId ?? null;
   const currentMarker = !input && markerRun?.sessionId === analysisSession ? markerRun : null;
+  const studioTracksMarker = !input && tab === 'studio' && studioEstimator === 'marker';
+  const studioShowsCamera = tab === 'studio' && (studioTracksMarker || lab.cameraActive);
   const importLabel = originalKind === 'synthetic' ? '読み込んだ疑似入力' : originalKind === 'browser-api' ? '読み込んだ端末入力' : '読み込んだデータ';
   const classFor = (key: keyof typeof tabs, base: string) => tab === key ? base : `${base} mobile-inactive`;
   const warning = input ? input.warning : lab.warning;
@@ -192,35 +197,39 @@ export default function App() {
               if (key === 'studio') setShowStudio(true);
             }}>{tabs[key]}</button>)}
         </nav>
-        <div hidden={tab === 'translation' || tab === 'studio'}>
-          <div className={tab === 'processing' ? 'workspace processing-active' : 'workspace'}>
-            <Measurement className={classFor('measure', 'measurement')} input={input} session={session}
-              active={active} elapsed={elapsed} cursor={cursor} setCursor={setCursor} total={total} stats={stats}
-              monitor={monitor?.section === 'measure' ? monitorSlot : undefined} monitorOpen={!!monitor}
-              onMonitor={canMonitor ? (page) => openMonitor('measure', page) : undefined} />
-            <aside className="side-panels" aria-label="カメラと記録">
-              <CameraPanel className={classFor('camera', 'panel camera-panel')} lab={lab} input={input}
-                importing={importing} recordings={recordings} onStart={() => setCursor(null)} comparison={comparison}
-                acquire={!input && (tab === 'camera' || (tab === 'measure' && !matchMedia(mobileLayout).matches))}
-                onMarkerRun={setMarkerRun} capture={captureButton} />
-              <FilesPanel className={classFor('files', 'panel files-panel')} lab={lab} active={active} importing={importing}
-                input={input} recordings={recordings} total={total} onDownload={download} onImport={(files) => void loadFiles(files)} />
-            </aside>
+        <div className={studioShowsCamera ? 'studio-with-tracking' : undefined}>
+          <div className="workspace-region" hidden={tab === 'translation' || tab === 'studio' && !studioShowsCamera}>
+            <div className={tab === 'processing' ? 'workspace processing-active' : 'workspace'}>
+              <Measurement className={classFor('measure', 'measurement')} input={input} session={session}
+                active={active} elapsed={elapsed} cursor={cursor} setCursor={setCursor} total={total} stats={stats}
+                monitor={monitor?.section === 'measure' ? monitorSlot : undefined} monitorOpen={!!monitor}
+                onMonitor={canMonitor ? (page) => openMonitor('measure', page) : undefined} />
+              <aside className="side-panels" aria-label="カメラと記録">
+                <CameraPanel className={studioShowsCamera ? 'panel camera-panel studio-camera-panel' : classFor('camera', 'panel camera-panel')} lab={lab} input={input}
+                  importing={importing} recordings={recordings} onStart={() => setCursor(null)} comparison={comparison}
+                  acquire={!input && (studioTracksMarker || tab === 'camera' || (tab === 'measure' && !matchMedia(mobileLayout).matches))}
+                  onMarkerRun={setMarkerRun} onMarkerTracking={setMarkerActive} capture={captureButton}
+                  compact={studioShowsCamera} keepTracking={studioTracksMarker} />
+                <FilesPanel className={classFor('files', 'panel files-panel')} lab={lab} active={active} importing={importing}
+                  input={input} recordings={recordings} total={total} onDownload={download} onImport={(files) => void loadFiles(files)} />
+              </aside>
+            </div>
+            <div id="processing" hidden={tab !== 'processing'}>
+              <PipelinePanel visible={tab === 'processing'} recordings={recordings} elapsed={elapsed} live={active}
+                liveOrientation={!input && (tab === 'processing' || monitor?.section === 'processing') ? lab.liveOrientation : null}
+                monitor={monitor?.section === 'processing' ? monitorSlot : undefined} monitorOpen={!!monitor}
+                onMonitor={canMonitor ? (page) => openMonitor('processing', page) : undefined} />
+            </div>
           </div>
-          <div id="processing" hidden={tab !== 'processing'}>
-            <PipelinePanel visible={tab === 'processing'} recordings={recordings} elapsed={elapsed} live={active}
-              liveOrientation={!input && (tab === 'processing' || monitor?.section === 'processing') ? lab.liveOrientation : null}
-              monitor={monitor?.section === 'processing' ? monitorSlot : undefined} monitorOpen={!!monitor}
-              onMonitor={canMonitor ? (page) => openMonitor('processing', page) : undefined} />
-          </div>
+          {showTranslation && <div hidden={tab !== 'translation'}><Suspense fallback={<p className="hint">並進評価を準備中…</p>}>
+            <TranslationPanel key={input ? `import-${inputRevision}` : analysisSession ?? 'empty'}
+              recordings={recordings} marker={currentMarker} active={active} sessionId={analysisSession} inputKind={sourceKind} />
+          </Suspense></div>}
+          {showStudio && <div id="studio" hidden={tab !== 'studio'}><Suspense fallback={<p className="hint">模擬撮影を準備中…</p>}>
+            <StudioPanel visible={tab === 'studio'} lab={lab} imported={!!input}
+              markerRun={currentMarker} markerActive={markerActive} onEstimator={setStudioEstimator} />
+          </Suspense></div>}
         </div>
-        {showTranslation && <div hidden={tab !== 'translation'}><Suspense fallback={<p className="hint">並進評価を準備中…</p>}>
-          <TranslationPanel key={input ? `import-${inputRevision}` : analysisSession ?? 'empty'}
-            recordings={recordings} marker={currentMarker} active={active} sessionId={analysisSession} inputKind={sourceKind} />
-        </Suspense></div>}
-        {showStudio && <div id="studio" hidden={tab !== 'studio'}><Suspense fallback={<p className="hint">模擬撮影を準備中…</p>}>
-          <StudioPanel visible={tab === 'studio'} lab={lab} imported={!!input} />
-        </Suspense></div>}
         {canMonitor && <FixedMonitor dialogRef={monitorDialog} slotRef={setMonitorContainer} section={monitor?.section}
           selectSection={(section) => { if (section !== monitor?.section) openMonitor(section); }}
           close={() => monitorDialog.current?.close()}

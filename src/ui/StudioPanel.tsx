@@ -1,15 +1,23 @@
 import { useEffect, useRef, useState } from 'react';
 import { toRadians } from '../core/samples';
 import type { Lab } from '../recording/lab';
+import { HybridTrace } from '../recording/hybridTrace';
 import { APP_VERSION } from '../recording/session';
+import { ImuMotionEstimator, MarkerMotionEstimator } from '../estimation/motionEstimator';
+import type { EstimatorId } from '../estimation/motionEstimator';
 import { densities, studio } from '../scenes/testStudio';
 import type { Density } from '../scenes/testStudio';
 import { CameraController } from '../simulation/cameraController';
 import type { MoveInput, RotationMode, Vec3 } from '../simulation/cameraController';
+import { HybridPosition } from '../simulation/hybridPosition';
+import type { HybridSettings } from '../simulation/hybridPosition';
 import { aspect, clipping, createStudioRenderer, imageSize } from '../simulation/studioRenderer';
 import type { StudioSettings } from '../simulation/studioRenderer';
 import { livePoseView } from '../visualization/pose';
+import { downloadFile } from '../storage/files';
+import type { MarkerRun } from '../vision/types';
 import { format, permissionLabels } from './Diagnostics';
+import { HybridControls } from './HybridControls';
 import { MovementStick } from './MovementStick';
 
 const defaultSettings: StudioSettings = { fovDeg: 55, density: 'medium', moving: false };
@@ -32,8 +40,24 @@ function revoke(shot: Shot | null): void {
   URL.revokeObjectURL(shot.metadataUrl);
 }
 
-export default function StudioPanel({ visible, lab, imported }: { visible: boolean; lab: Lab; imported: boolean }) {
+interface StudioProps {
+  visible: boolean;
+  lab: Lab;
+  imported: boolean;
+  markerRun: MarkerRun | null;
+  markerActive: boolean;
+  onEstimator: (estimator: EstimatorId) => void;
+}
+
+export default function StudioPanel({ visible, lab, imported, markerRun, markerActive, onEstimator }: StudioProps) {
   const [controls] = useState(() => new CameraController(studio.initialCamera));
+  const [hybrid] = useState(() => new HybridPosition(controls.position));
+  const [estimators] = useState(() => ({ imu: new ImuMotionEstimator(), marker: new MarkerMotionEstimator() }));
+  const [local, setLocal] = useState(() => hybrid.snapshot);
+  const [hasTrace, setHasTrace] = useState(false);
+  const acquisition = useRef({ imported, markerRun, markerActive });
+  acquisition.current = { imported, markerRun, markerActive };
+  const trace = useRef<HybridTrace | null>(null);
   const [mode, setMode] = useState<RotationMode>('manual');
   const [settings, setSettings] = useState(defaultSettings);
   const [status, setStatus] = useState<PreviewStatus>('starting');
@@ -52,6 +76,19 @@ export default function StudioPanel({ visible, lab, imported }: { visible: boole
   const dirty = useRef(true);
   const capturing = useRef(false);
   const alive = useRef(false);
+
+  function appendTrace(event?: string): void {
+    const sessionId = acquisition.current.imported ? null : lab.session?.identity.sessionId ?? null;
+    trace.current?.append(hybrid.snapshot, performance.now(), sessionId, sessionId ? lab.time : null, event);
+  }
+
+  function syncLocal(event: string): void {
+    const snapshot = hybrid.snapshot;
+    setLocal(snapshot);
+    setPosition(snapshot.cameraPositionM);
+    appendTrace(event);
+    dirty.current = true;
+  }
 
   useEffect(() => {
     alive.current = true;
@@ -72,6 +109,8 @@ export default function StudioPanel({ visible, lab, imported }: { visible: boole
     renderer.current = view;
     dirty.current = true;
     setStatus('ready');
+    hybrid.setSuspended(document.hidden);
+    setLocal(hybrid.snapshot);
     let animation = 0;
     let last = 0;
     let lastReadout = 0;
@@ -83,6 +122,11 @@ export default function StudioPanel({ visible, lab, imported }: { visible: boole
       last = 0;
     }
     const releaseKeyboard = () => pressed.current.clear();
+    const visibility = () => {
+      release();
+      hybrid.setSuspended(document.hidden);
+      syncLocal(document.hidden ? 'page-hidden' : 'page-visible');
+    };
     const animate = (now: number) => {
       animation = window.requestAnimationFrame(animate);
       if (document.hidden) return;
@@ -95,34 +139,53 @@ export default function StudioPanel({ visible, lab, imported }: { visible: boole
         forward: stick.current.forward + has('KeyW', 'ArrowUp') - has('KeyS', 'ArrowDown'),
         up: has('KeyE') - has('KeyQ'),
       };
+      const manual = input.right !== 0 || input.forward !== 0 || input.up !== 0;
+      const generation = hybrid.generation;
+      hybrid.setManual(manual);
       const moved = controls.move(input, dt);
-      positionChanged ||= moved;
+      if (moved) hybrid.manualPositionChanged();
+      let tracked = false;
+      if (hybrid.requested) {
+        const inputs = acquisition.current;
+        const reading = estimators[hybrid.settings.estimator].read({
+          session: inputs.imported ? null : lab.session, sessionTMs: lab.time, sensorsActive: lab.sensorsActive,
+          markerRun: inputs.markerRun, markerActive: inputs.markerActive,
+        }, hybrid.generation);
+        tracked = hybrid.step(reading, controls.rotation, dt);
+      }
+      if (trace.current) appendTrace(generation === hybrid.generation ? undefined : manual ? 'manual-start' : 'manual-end');
+      positionChanged ||= moved || tracked;
       const config = settingRef.current;
       if (config.moving && dt > 0 && dt <= 0.1) sceneTime.current += dt;
-      if (dirty.current || poseChanged || moved || config.moving) {
+      if (dirty.current || poseChanged || moved || tracked || config.moving) {
         view.render(controls, config, sceneTime.current);
         dirty.current = false;
       }
-      if (positionChanged && now - lastReadout >= 100) {
-        setPosition(controls.snapshot.positionM);
-        positionChanged = false;
+      if ((positionChanged || hybrid.settings.mode !== 'off') && now - lastReadout >= 100) {
+        if (positionChanged) {
+          setPosition(controls.snapshot.positionM);
+          positionChanged = false;
+        }
+        if (hybrid.settings.mode !== 'off') setLocal(hybrid.snapshot);
         lastReadout = now;
       }
     };
     animation = window.requestAnimationFrame(animate);
     window.addEventListener('blur', release);
-    document.addEventListener('visibilitychange', release);
+    document.addEventListener('visibilitychange', visibility);
     host.addEventListener('blur', releaseKeyboard);
     return () => {
       window.cancelAnimationFrame(animation);
       window.removeEventListener('blur', release);
-      document.removeEventListener('visibilitychange', release);
+      document.removeEventListener('visibilitychange', visibility);
       host.removeEventListener('blur', releaseKeyboard);
       release();
+      hybrid.setSuspended(true);
+      appendTrace('studio-hidden');
       renderer.current = null;
       view.dispose();
     };
-  }, [visible, controls, lab]);
+  }, [visible, controls, lab, hybrid, estimators]);
 
   function changeSettings(next: StudioSettings): void {
     if (!next.moving && settings.moving) sceneTime.current = 0;
@@ -132,9 +195,22 @@ export default function StudioPanel({ visible, lab, imported }: { visible: boole
   }
 
   function nudge(up: number): void {
+    hybrid.setManual(true);
     controls.move({ right: 0, forward: 0, up }, 0.1);
-    setPosition(controls.snapshot.positionM);
-    dirty.current = true;
+    hybrid.manualPositionChanged();
+    hybrid.setManual(false);
+    syncLocal('manual-height');
+  }
+
+  function configureLocal(settings: HybridSettings): void {
+    if (!trace.current && settings.mode !== 'off') {
+      trace.current = new HybridTrace(new Date().toISOString(), performance.now());
+      setHasTrace(true);
+    }
+    const sameEstimator = settings.estimator === hybrid.settings.estimator;
+    hybrid.configure(settings);
+    if (!sameEstimator) onEstimator(settings.estimator);
+    syncLocal(sameEstimator ? 'settings' : 'estimator-switch');
   }
 
   async function capture(): Promise<void> {
@@ -161,6 +237,7 @@ export default function StudioPanel({ visible, lab, imported }: { visible: boole
         imageSize, projection: { type: 'perspective', verticalFovDeg: config.fovDeg, aspect,
           horizontalFovDeg: 2 * Math.atan(aspect * Math.tan(toRadians(config.fovDeg) / 2)) * 180 / Math.PI, ...clipping },
         camera: { coordinates: 'three-world', quaternionOrder: 'xyzw', ...pose },
+        translation: hybrid.snapshot,
         orientationInput: observation ? {
           sessionId: observation.sessionId, seq: observation.sample.seq, tMs: observation.sample.tMs,
           timeSource: observation.sample.timeSource, absolute: observation.sample.value.absolute,
@@ -255,10 +332,18 @@ export default function StudioPanel({ visible, lab, imported }: { visible: boole
           <div><button onClick={() => nudge(1)}>上昇</button><button onClick={() => nudge(-1)}>下降</button></div>
         </div>
         <div className="studio-reset">
-          <button onClick={() => { controls.resetPosition(); setPosition(controls.snapshot.positionM); dirty.current = true; }}>位置をリセット</button>
+          <button onClick={() => {
+            controls.resetPosition();
+            hybrid.reinitialize();
+            syncLocal('home-position');
+          }}>位置をリセット</button>
           <button onClick={() => { controls.resetRotation(); dirty.current = true; }}>向きをリセット</button>
         </div>
         <p className="hint">プレビュー上で WASD／矢印キーで水平移動、Q／Eで昇降。手動視点はドラッグで回転します。</p>
+        <HybridControls snapshot={local} configure={configureLocal} hasTrace={hasTrace}
+          toggle={() => { hybrid.toggle(); syncLocal(local.buttonRunning ? 'button-stop' : 'button-start'); }}
+          rebase={() => { hybrid.reinitialize(); syncLocal('local-rebase'); }}
+          saveTrace={() => { if (trace.current?.size) downloadFile('hybrid_control.json', trace.current.export(APP_VERSION), 'application/json'); }} />
       </div>
     </div>
   </section>;

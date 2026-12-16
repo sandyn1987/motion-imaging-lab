@@ -14,6 +14,7 @@ interface Props {
   playing: boolean;
   acquire: boolean;
   onRun: (run: MarkerRun) => void;
+  onTracking: (active: boolean) => void;
 }
 
 const poseLabels: Record<MarkerRow['status'], string> = {
@@ -21,7 +22,7 @@ const poseLabels: Record<MarkerRow['status'], string> = {
   ambiguous: '姿勢の候補を区別できません', 'poor-fit': '再投影誤差が大きすぎます', 'invalid-pose': '有効な姿勢なし',
 };
 
-export default function CameraVision({ video, identity, playing, acquire, onRun }: Props) {
+export default function CameraVision({ video, identity, playing, acquire, onRun, onTracking }: Props) {
   const backend = useRef<VisionWorker | null>(null);
   const canvas = useRef<HTMLCanvasElement | null>(null);
   const calibrationFile = useRef<HTMLInputElement>(null);
@@ -148,6 +149,10 @@ export default function CameraVision({ video, identity, playing, acquire, onRun 
   useEffect(() => {
     if (!playing || !acquire || !runAvailable) setRecording(false);
   }, [playing, acquire, runAvailable]);
+  useEffect(() => {
+    onTracking(recordingHere);
+    return () => onTracking(false);
+  }, [recordingHere, onTracking]);
 
   function selectMode(next: typeof mode): void {
     setMode(next);

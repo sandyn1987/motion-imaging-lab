@@ -262,6 +262,16 @@ th:first-child { text-align: left; }
 .studio-shot { margin-top: 11px; }
 .studio-shot a { display: inline-flex; align-items: center; min-height: 42px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; color: var(--accent); font-weight: 650; font-size: 13px; }
 .studio-controls { background: #f4f8f6; border: 1px solid var(--line); border-radius: 9px; padding: 12px; }
+.studio-hybrid { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 10px; }
+.studio-hybrid h3 { margin: 0 0 7px; }
+.studio-hybrid .studio-reset { margin-top: 6px; }
+.studio-with-tracking { display: grid; grid-template: "studio camera" / minmax(0, 1fr) minmax(230px, 300px); align-items: start; gap: 12px; }
+.studio-with-tracking > .workspace-region, .studio-with-tracking .workspace, .studio-with-tracking .side-panels { display: contents; }
+.studio-with-tracking .measurement, .studio-with-tracking .files-panel { display: none; }
+.studio-with-tracking #studio { grid-area: studio; min-width: 0; }
+.studio-camera-panel { grid-area: camera; position: sticky; top: 4px; z-index: 2; padding: 9px; }
+.studio-camera-panel .camera-workspace[open]:not(:modal) .video-shell { max-height: 15dvh; }
+.studio-camera-panel .camera-workspace[open]:not(:modal) .camera-actions button { min-height: 36px; padding: 4px 8px; font-size: 12px; }
 .studio-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .studio-options label { display: grid; gap: 4px; font-size: 12px; }
 .studio-options select { width: 100%; min-height: 38px; padding: 4px 7px; }
@@ -284,6 +294,7 @@ th:first-child { text-align: left; }
   .measurement.mobile-inactive, .files-panel.mobile-inactive { display: none; }
   .camera-panel.mobile-inactive { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); visibility: hidden; pointer-events: none; }
   .studio-layout { grid-template-columns: minmax(0, 1fr); }
+  .studio-with-tracking { display: flex; flex-direction: column; align-items: stretch; }
 }
 @media (max-width: 370px) {
   .workspace-nav { grid-template-columns: repeat(3, minmax(0, 1fr)); }

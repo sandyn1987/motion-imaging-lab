@@ -21,10 +21,16 @@ interface CameraProps {
   comparison: Parameters<typeof Comparison>[0]['stats'];
   acquire: boolean;
   onMarkerRun: (run: MarkerRun) => void;
+  onMarkerTracking: (active: boolean) => void;
   capture: ReactNode;
+  compact: boolean;
+  keepTracking: boolean;
 }
 
-export function CameraPanel({ className, lab, importing, input, recordings, onStart, comparison, acquire, onMarkerRun, capture }: CameraProps) {
+export function CameraPanel({
+  className, lab, importing, input, recordings, onStart, comparison, acquire,
+  onMarkerRun, onMarkerTracking, capture, compact, keepTracking,
+}: CameraProps) {
   const video = useRef<HTMLVideoElement>(null);
   const workspace = useRef<HTMLDialogElement>(null);
   const opener = useRef<HTMLButtonElement>(null);
@@ -68,7 +74,7 @@ export function CameraPanel({ className, lab, importing, input, recordings, onSt
 
   return (
     <section id="camera" className={className} aria-labelledby="camera-heading">
-      <div className="panel-heading"><h2 id="camera-heading">カメラ診断</h2>
+      <div className="panel-heading"><h2 id="camera-heading">{compact ? '追跡カメラ' : 'カメラ診断'}</h2>
         <span className={`status ${running ? 'status-live' : ''}`} role="status"><i aria-hidden="true" />{input ? '読み込み表示中' : status}</span>
       </div>
       {inlineHeight > 0 && <div style={{ height: inlineHeight }} aria-hidden="true" />}
@@ -86,7 +92,8 @@ export function CameraPanel({ className, lab, importing, input, recordings, onSt
         {showVision && <div className="camera-fixed-tools" hidden={!visionOpen}>
           <Suspense fallback={<p className="hint">画像処理を準備中…</p>}>
             <CameraVision video={video} identity={input ? undefined : lab.session?.identity}
-              playing={!input && running && !camera.muted} acquire={visionOpen && acquire} onRun={onMarkerRun} />
+              playing={!input && running && !camera.muted} acquire={(visionOpen || keepTracking) && acquire}
+              onRun={onMarkerRun} onTracking={onMarkerTracking} />
           </Suspense>
         </div>}
         <div className="camera-actions">
@@ -99,20 +106,22 @@ export function CameraPanel({ className, lab, importing, input, recordings, onSt
           {cameraError && <p className="notice error" role="alert">{cameraError}</p>}
         </div>
       </dialog>
-      {!input && running && !camera.frameCallbacks && <p className="notice">フレーム診断 API は非対応です。プレビューは利用できます。</p>}
-      <dl className="camera-details">
-        <div><dt>希望設定</dt><dd>背面優先 · {cameraRequest.width}×{cameraRequest.height} · {cameraRequest.frameRate} fps</dd></div>
-        <div><dt>取得設定</dt><dd>{!input && settings ? `${settings.width ?? '—'}×${settings.height ?? '—'} · ${format(settings.frameRate)} fps · ${facing ?? '向き不明'}` : '—'}</dd></div>
-        <div><dt>フレーム情報</dt><dd>{format(recordings?.camera.length ?? 0, 0)} 件</dd></div>
-        {lastFrame && <>
-          <div><dt>最終コールバック</dt><dd>{format(lastFrame.tMs, 2)} ms</dd></div>
-          <div><dt>メディア時刻 / 提示フレーム</dt><dd>{format(lastFrame.mediaTimeS, 3)} s / {format(lastFrame.presentedFrames, 0)}</dd></div>
-          {presentation && <div><dt>提示番号の飛び / 同値</dt><dd>{presentation.compared > 0 ?
-            `${presentation.skipped} / ${presentation.repeated}` : '判定なし'}</dd></div>}
-        </>}
-      </dl>
-      {!!presentation?.compared && <p className="hint">連続したブラウザの提示番号の診断です。撮像時の欠落数は不明です。</p>}
-      <Comparison stats={comparison} />
+      {!compact && <>
+        {!input && running && !camera.frameCallbacks && <p className="notice">フレーム診断 API は非対応です。プレビューは利用できます。</p>}
+        <dl className="camera-details">
+          <div><dt>希望設定</dt><dd>背面優先 · {cameraRequest.width}×{cameraRequest.height} · {cameraRequest.frameRate} fps</dd></div>
+          <div><dt>取得設定</dt><dd>{!input && settings ? `${settings.width ?? '—'}×${settings.height ?? '—'} · ${format(settings.frameRate)} fps · ${facing ?? '向き不明'}` : '—'}</dd></div>
+          <div><dt>フレーム情報</dt><dd>{format(recordings?.camera.length ?? 0, 0)} 件</dd></div>
+          {lastFrame && <>
+            <div><dt>最終コールバック</dt><dd>{format(lastFrame.tMs, 2)} ms</dd></div>
+            <div><dt>メディア時刻 / 提示フレーム</dt><dd>{format(lastFrame.mediaTimeS, 3)} s / {format(lastFrame.presentedFrames, 0)}</dd></div>
+            {presentation && <div><dt>提示番号の飛び / 同値</dt><dd>{presentation.compared > 0 ?
+              `${presentation.skipped} / ${presentation.repeated}` : '判定なし'}</dd></div>}
+          </>}
+        </dl>
+        {!!presentation?.compared && <p className="hint">連続したブラウザの提示番号の診断です。撮像時の欠落数は不明です。</p>}
+        <Comparison stats={comparison} />
+      </>}
     </section>
   );
 }

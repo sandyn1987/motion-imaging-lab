@@ -11,13 +11,14 @@ export function sensorInterval(previous: Sample<unknown> | undefined, current: S
 export const supportedSensorClock = (sample: Sample<unknown>) => sample.timeSource !== 'video-media';
 
 export class PoseMatcher {
-  private index = 0;
   private candidate: Sample<OrientationValue> | undefined;
   private previous: Sample<OrientationValue> | undefined;
   private orientationArrival = -Infinity;
   private motionArrival = -Infinity;
   private motionBarrier = -Infinity;
   private segment = 0;
+
+  constructor(private index = 0) {}
 
   match(rows: readonly Sample<OrientationValue>[], point: Sample<MotionValue>, boundary: boolean) {
     const arrival = point.callbackTMs;
