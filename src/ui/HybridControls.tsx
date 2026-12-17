@@ -24,15 +24,24 @@ interface Props {
   rebase: () => void;
   saveTrace: () => void;
   hasTrace: boolean;
+  page?: 'estimate-settings' | 'estimate-controls' | 'capture';
 }
 
-export function HybridControls({ snapshot, configure, toggle, rebase, saveTrace, hasTrace }: Props) {
+export function HybridControls({ snapshot, configure, toggle, rebase, saveTrace, hasTrace, page }: Props) {
   const { settings, state, observation, issue } = snapshot;
   const label = issue ? issueLabels[issue] : state === 'initializing' && settings.estimator === 'imu'
     ? '端末を約2秒静止させてください。' : null;
+  const settingsVisible = !page || page === 'estimate-settings';
+  const controlsVisible = !page || page === 'estimate-controls';
+  const experience = settings.profile === 'experience' && <>
+    <label>感度 ({format(settings.gain, 1)}倍)<input type="range" min="0.1" max="3" step="0.1" value={settings.gain}
+      onChange={(event) => configure({ ...settings, gain: Number(event.target.value) })} /></label>
+    <label>移動半径 ({format(settings.radiusM, 1)} m)<input type="range" min="0.1" max="1.5" step="0.1" value={settings.radiusM}
+      onChange={(event) => configure({ ...settings, radiusM: Number(event.target.value) })} /></label>
+  </>;
   return <section className="studio-hybrid" aria-labelledby="studio-hybrid-heading">
-    <h3 id="studio-hybrid-heading">局所並進</h3>
-    <div className="studio-options">
+    <h3 id="studio-hybrid-heading" hidden={!!page}>局所並進</h3>
+    {settingsVisible && <div className="studio-options">
       <label>動作<select value={settings.mode} onChange={(event) => configure({ ...settings, mode: event.target.value as LocalMode })}>
         <option value="off">OFF</option><option value="always">常時</option><option value="button">ボタン</option>
       </select></label>
@@ -43,22 +52,22 @@ export function HybridControls({ snapshot, configure, toggle, rebase, saveTrace,
         <option value="imu">IMU＋ZUPT</option><option value="marker">ArUco/PnP</option>
         <option disabled>VO（未実装）</option><option disabled>VIO（未実装）</option>
       </select></label>
-      {settings.profile === 'experience' && <>
-        <label>感度 ({format(settings.gain, 1)}倍)<input type="range" min="0.1" max="3" step="0.1" value={settings.gain}
-          onChange={(event) => configure({ ...settings, gain: Number(event.target.value) })} /></label>
-        <label>移動半径 ({format(settings.radiusM, 1)} m)<input type="range" min="0.1" max="1.5" step="0.1" value={settings.radiusM}
-          onChange={(event) => configure({ ...settings, radiusM: Number(event.target.value) })} /></label>
+      {!page && experience}
+    </div>}
+    {controlsVisible && <>
+      {page && experience && <div className="studio-options">{experience}</div>}
+      <p className="hint" role="status">{stateLabels[state]}{label && ` · ${label}`}</p>
+      {(observation?.quality === 'invalid' || issue === 'bad-sample') && observation && <p className="hint">観測状態 {observation.detail}</p>}
+      {settings.mode !== 'off' && <p className="hint">制御変位 XYZ · {snapshot.appliedDeltaM.map((n) => format(n, 2)).join(' / ')} m</p>}
+    </>}
+    {(!page || page !== 'estimate-settings') && <div className="studio-reset">
+      {controlsVisible && <>
+        {settings.mode === 'button' && <button className={snapshot.buttonRunning ? 'stop' : 'primary'} onClick={toggle}>
+          {snapshot.buttonRunning ? '局所推定を停止' : '局所推定を開始'}
+        </button>}
+        <button disabled={settings.mode === 'off'} onClick={rebase}>局所基準をリセット</button>
       </>}
-    </div>
-    <p className="hint" role="status">{stateLabels[state]}{label && ` · ${label}`}</p>
-    {(observation?.quality === 'invalid' || issue === 'bad-sample') && observation && <p className="hint">観測状態 {observation.detail}</p>}
-    {settings.mode !== 'off' && <p className="hint">制御変位 XYZ · {snapshot.appliedDeltaM.map((n) => format(n, 2)).join(' / ')} m</p>}
-    <div className="studio-reset">
-      {settings.mode === 'button' && <button className={snapshot.buttonRunning ? 'stop' : 'primary'} onClick={toggle}>
-        {snapshot.buttonRunning ? '局所推定を停止' : '局所推定を開始'}
-      </button>}
-      <button disabled={settings.mode === 'off'} onClick={rebase}>局所基準をリセット</button>
-      <button disabled={!hasTrace} onClick={saveTrace}>制御記録を保存</button>
-    </div>
+      {(!page || page === 'capture') && <button disabled={!hasTrace} onClick={saveTrace}>制御記録を保存</button>}
+    </div>}
   </section>;
 }

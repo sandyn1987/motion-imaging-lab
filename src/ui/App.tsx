@@ -40,6 +40,10 @@ export default function App() {
   const [monitor, setMonitor] = useState<MonitorDestination | null>(null);
   const [monitorContainer, setMonitorContainer] = useState<HTMLDivElement | null>(null);
   const monitorDialog = useRef<HTMLDialogElement>(null);
+  const studioDialog = useRef<HTMLDialogElement>(null);
+  const studioOpener = useRef<HTMLButtonElement>(null);
+  const [studioFixed, setStudioFixed] = useState(false);
+  const [studioInlineHeight, setStudioInlineHeight] = useState(0);
 
   useEffect(() => {
     const unsubscribe = lab.subscribe(() => update((n) => n + 1));
@@ -110,6 +114,31 @@ export default function App() {
     if (!dialog.open) dialog.showModal();
     setMonitor({ section, page });
   };
+
+  function openStudioFixed(): void {
+    const dialog = studioDialog.current;
+    if (!dialog || studioFixed) return;
+    const height = dialog.offsetHeight;
+    // Move the existing workspace into the top layer, including its canvas and tracking video.
+    dialog.close();
+    try {
+      dialog.showModal();
+      setStudioInlineHeight(height);
+      setStudioFixed(true);
+    } catch {
+      dialog.show();
+    }
+  }
+
+  function closeStudioFixed(): void {
+    const dialog = studioDialog.current;
+    if (dialog?.open) dialog.close();
+    if (dialog && !dialog.open) dialog.show();
+    setStudioInlineHeight(0);
+    setStudioFixed(false);
+    requestAnimationFrame(() => studioOpener.current?.focus({ preventScroll: true }));
+  }
+
   const captureButton = !input && <button className={lab.sensorsActive ? 'stop' : 'primary'}
     disabled={importing || !!session?.full} onClick={() => {
       if (lab.sensorsActive) lab.stopSensors();
@@ -159,6 +188,7 @@ export default function App() {
           <div className="workspace-actions">
             <span className={`status ${active ? 'status-live' : ''}`} role="status"><i aria-hidden="true" />{captureLabel}</span>
             {canMonitor && tab !== 'studio' && <button type="button" className="wave-monitor-button" onClick={() => openMonitor(tab === 'processing' ? 'processing' : 'measure')}>固定表示</button>}
+            {canMonitor && tab === 'studio' && <button ref={studioOpener} type="button" className="wave-monitor-button" onClick={openStudioFixed}>固定表示</button>}
           </div>
         </div>
         <section className="panel controls" aria-label="計測の操作">
@@ -197,7 +227,22 @@ export default function App() {
               if (key === 'studio') setShowStudio(true);
             }}>{tabs[key]}</button>)}
         </nav>
-        <div className={studioShowsCamera ? 'studio-with-tracking' : undefined}>
+        {studioInlineHeight > 0 && <div style={{ height: studioInlineHeight }} aria-hidden="true" />}
+        <dialog ref={studioDialog} open className={`workspace-display${studioShowsCamera ? ' studio-with-tracking' : ''}`}
+          role={studioFixed ? undefined : 'presentation'} aria-label={studioFixed ? '模擬撮影の固定表示' : undefined}
+          onKeyDown={(event) => {
+            if (!studioFixed || event.key !== 'Escape' || event.currentTarget.querySelector('dialog:modal')) return;
+            event.preventDefault();
+            closeStudioFixed();
+          }}
+          onCancel={(event) => {
+            if (event.target !== event.currentTarget) return;
+            event.preventDefault();
+            closeStudioFixed();
+          }}
+          onClose={(event) => {
+            if (event.target === event.currentTarget && !event.currentTarget.open) closeStudioFixed();
+          }}>
           <div className="workspace-region" hidden={tab === 'translation' || tab === 'studio' && !studioShowsCamera}>
             <div className={tab === 'processing' ? 'workspace processing-active' : 'workspace'}>
               <Measurement className={classFor('measure', 'measurement')} input={input} session={session}
@@ -225,11 +270,15 @@ export default function App() {
             <TranslationPanel key={input ? `import-${inputRevision}` : analysisSession ?? 'empty'}
               recordings={recordings} marker={currentMarker} active={active} sessionId={analysisSession} inputKind={sourceKind} />
           </Suspense></div>}
-          {showStudio && <div id="studio" hidden={tab !== 'studio'}><Suspense fallback={<p className="hint">模擬撮影を準備中…</p>}>
+          {showStudio && <div id="studio" hidden={tab !== 'studio'}><Suspense fallback={<div>
+            <p className="hint">模擬撮影を準備中…</p>
+            {studioFixed && <button type="button" onClick={closeStudioFixed}>閉じる</button>}
+          </div>}>
             <StudioPanel visible={tab === 'studio'} lab={lab} imported={!!input}
-              markerRun={currentMarker} markerActive={markerActive} onEstimator={setStudioEstimator} />
+              markerRun={currentMarker} markerActive={markerActive} onEstimator={setStudioEstimator}
+              fixed={studioFixed} closeFixed={closeStudioFixed} captureButton={captureButton} />
           </Suspense></div>}
-        </div>
+        </dialog>
         {canMonitor && <FixedMonitor dialogRef={monitorDialog} slotRef={setMonitorContainer} section={monitor?.section}
           selectSection={(section) => { if (section !== monitor?.section) openMonitor(section); }}
           close={() => monitorDialog.current?.close()}

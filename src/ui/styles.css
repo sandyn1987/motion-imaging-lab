@@ -119,7 +119,8 @@ button.stop:not(:disabled):hover { background: #f6d8cf; border-color: #c77560; }
 .monitor-stats dt { color: var(--muted); font-size: 11px; }
 .monitor-stats dd { font: 650 13px var(--mono); }
 html:has(.wave-monitor[open]), html:has(.wave-monitor[open]) body,
-html:has(.camera-workspace:modal), html:has(.camera-workspace:modal) body { overflow: hidden; overscroll-behavior: none; }
+html:has(.camera-workspace:modal), html:has(.camera-workspace:modal) body,
+html:has(.workspace-display:modal), html:has(.workspace-display:modal) body { overflow: hidden; overscroll-behavior: none; }
 @media (max-height: 460px) and (min-width: 560px) {
   .wave-monitor { max-height: calc(100dvh - 12px); padding: 8px; }
   .wave-monitor[open] { display: grid; grid-template: "header capture" auto "content content" auto / minmax(0, 1fr) auto; gap: 5px 12px; }
@@ -255,11 +256,12 @@ th:first-child { text-align: left; }
 .studio-view { min-width: 0; }
 .studio-viewport { display: grid; place-items: center; position: relative; width: 100%; aspect-ratio: 16 / 9; overflow: hidden; border-radius: 9px; background: #213947; color: #eef4f6; touch-action: none; }
 .studio-viewport:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
-.studio-viewport canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.studio-viewport canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 .studio-viewport p { z-index: 1; padding: 12px; text-align: center; font-size: 13px; }
 .studio-readout { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 14px; margin-top: 8px; font: 12px var(--mono); color: var(--muted); }
 .studio-shot, .studio-reset { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; }
 .studio-shot { margin-top: 11px; }
+.studio-shot .notice { flex-basis: 100%; }
 .studio-shot a { display: inline-flex; align-items: center; min-height: 42px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; color: var(--accent); font-weight: 650; font-size: 13px; }
 .studio-controls { background: #f4f8f6; border: 1px solid var(--line); border-radius: 9px; padding: 12px; }
 .studio-hybrid { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 10px; }
@@ -281,6 +283,51 @@ th:first-child { text-align: left; }
 .studio-stick { height: 102px; width: 102px; border-radius: 50%; background: #dae7e5; border: 1px solid #b1c8c3; display: grid; place-items: center; touch-action: none; cursor: grab; user-select: none; }
 .studio-stick-thumb { height: 32px; width: 32px; border-radius: 50%; background: #297a70; border: 2px solid #e7f5f0; box-shadow: 0 2px 6px #173c4940; pointer-events: none; }
 .studio-reset button { font-size: 12px; padding: 6px 8px; }
+.workspace-display {
+  position: static; width: 100%; max-width: none; max-height: none;
+  margin: 0; padding: 0; border: 0; color: inherit; background: transparent;
+}
+.workspace-display:modal {
+  position: fixed; inset: 0; margin: auto; display: grid; align-items: stretch; gap: 6px;
+  grid-template: "studio" minmax(0, 1fr) / minmax(0, 1fr);
+  width: min(calc(100% - 12px), 1100px); height: min(calc(100dvh - 12px), 820px);
+  padding: 7px; border: 1px solid var(--line); border-radius: 12px;
+  background: #fafcfb; overflow: hidden; overscroll-behavior: contain;
+}
+.workspace-display::backdrop { background: #142825a6; }
+.workspace-display:modal.studio-with-tracking { grid-template: "camera" auto "studio" minmax(0, 1fr) / minmax(0, 1fr); }
+.workspace-display:modal #studio { grid-area: studio; min-width: 0; min-height: 0; display: grid; }
+.workspace-display:modal .studio-panel {
+  display: grid; grid-template-rows: auto auto minmax(0, 1fr);
+  gap: 6px; min-height: 0; padding: 6px; border: 0; background: transparent;
+}
+.workspace-display:modal .studio-heading { flex-wrap: wrap; justify-content: start; gap: 6px; margin: 0; }
+.studio-fixed-actions { display: flex; gap: 5px; margin-inline-start: auto; }
+.workspace-display:modal .studio-panel button, .workspace-display:modal .studio-shot a { min-height: 36px; padding: 4px 8px; font-size: 12px; }
+.studio-pages { margin: 0; }
+.workspace-display:modal .studio-layout { grid-template: minmax(0, 1fr) auto / minmax(0, 1fr); gap: 6px; min-height: 0; }
+.workspace-display:modal .studio-view { display: grid; grid-template-rows: minmax(0, 1fr) auto; min-height: 0; }
+.workspace-display:modal .studio-viewport { aspect-ratio: auto; min-height: 0; }
+.workspace-display:modal .studio-readout { margin-top: 3px; }
+.workspace-display:modal .studio-controls { min-width: 0; padding: 8px; }
+.workspace-display:modal .studio-options input[type="range"] { width: 100%; min-width: 0; }
+.workspace-display:modal .studio-hybrid { border: 0; margin: 0; padding: 0; }
+.workspace-display:modal .studio-shot { margin: 0 0 6px; }
+.workspace-display:modal .studio-move { margin: 0 0 6px; }
+.workspace-display:modal .studio-stick { width: 84px; height: 84px; }
+.workspace-display:modal .studio-camera-panel { position: static; align-self: start; }
+.workspace-display:modal .studio-camera-panel .camera-workspace[open]:not(:modal) .video-shell { max-height: min(15dvh, 116px); }
+@media (orientation: landscape) and (min-width: 560px) {
+  .workspace-display:modal.studio-with-tracking {
+    grid-template: "studio camera" minmax(0, 1fr) / minmax(0, 1fr) clamp(150px, 23vw, 230px);
+  }
+  .workspace-display:modal .studio-layout {
+    grid-template: minmax(0, 1fr) / minmax(0, 1fr) minmax(192px, 38%);
+    align-items: start;
+  }
+  .workspace-display:modal .studio-view { align-self: stretch; }
+  .workspace-display:modal .studio-camera-panel .camera-workspace[open]:not(:modal) .video-shell { max-height: min(31dvh, 150px); }
+}
 @media (max-width: 1080px) and (min-width: 901px) {
   .wave-grid { grid-template-columns: 1fr; }
 }

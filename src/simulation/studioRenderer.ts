@@ -35,9 +35,10 @@ export function createStudioRenderer(host: HTMLDivElement, report: (status: 'rea
   };
 
   const resize = () => {
-    if (!host.clientWidth || lost) return;
+    const width = Math.min(host.clientWidth, Math.floor(host.clientHeight * aspect));
+    if (!width || lost) return;
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    renderer.setSize(host.clientWidth, Math.round(host.clientWidth / aspect), false);
+    renderer.setSize(width, Math.round(width / aspect), false);
   };
   const onResize = () => { resize(); if (!lost) report('ready'); };
   const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(onResize) : null;

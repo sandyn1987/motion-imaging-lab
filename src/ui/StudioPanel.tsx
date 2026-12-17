@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import { toRadians } from '../core/samples';
 import type { Lab } from '../recording/lab';
 import { HybridTrace } from '../recording/hybridTrace';
@@ -23,6 +24,14 @@ import { MovementStick } from './MovementStick';
 const defaultSettings: StudioSettings = { fovDeg: 55, density: 'medium', moving: false };
 const keys = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'KeyQ', 'KeyE']);
 const densityLabels: Record<Density, string> = { low: '低', medium: '標準', high: '高' };
+const fixedPages = [
+  { id: 'move', label: '移動' },
+  { id: 'scene', label: '撮影条件' },
+  { id: 'estimate-settings', label: '並進設定' },
+  { id: 'estimate-controls', label: '並進操作' },
+  { id: 'capture', label: '撮影・保存' },
+] as const;
+type FixedPage = typeof fixedPages[number]['id'];
 type PreviewStatus = 'starting' | 'ready' | 'lost' | 'unsupported';
 type Shot = { name: string; imageUrl: string; metadataUrl: string };
 
@@ -47,9 +56,14 @@ interface StudioProps {
   markerRun: MarkerRun | null;
   markerActive: boolean;
   onEstimator: (estimator: EstimatorId) => void;
+  fixed: boolean;
+  closeFixed: () => void;
+  captureButton: ReactNode;
 }
 
-export default function StudioPanel({ visible, lab, imported, markerRun, markerActive, onEstimator }: StudioProps) {
+export default function StudioPanel({
+  visible, lab, imported, markerRun, markerActive, onEstimator, fixed, closeFixed, captureButton,
+}: StudioProps) {
   const [controls] = useState(() => new CameraController(studio.initialCamera));
   const [hybrid] = useState(() => new HybridPosition(controls.position));
   const [estimators] = useState(() => ({ imu: new ImuMotionEstimator(), marker: new MarkerMotionEstimator() }));
@@ -65,6 +79,7 @@ export default function StudioPanel({ visible, lab, imported, markerRun, markerA
   const [shot, setShot] = useState<Shot | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [page, setPage] = useState<FixedPage>('move');
   const viewport = useRef<HTMLDivElement>(null);
   const renderer = useRef<ReturnType<typeof createStudioRenderer> | null>(null);
   const settingRef = useRef(settings);
@@ -94,6 +109,13 @@ export default function StudioPanel({ visible, lab, imported, markerRun, markerA
     alive.current = true;
     return () => { alive.current = false; revoke(shotRef.current); shotRef.current = null; };
   }, []);
+
+  useEffect(() => {
+    pressed.current.clear();
+    stick.current = { right: 0, forward: 0, up: 0 };
+    lookDrag.current = null;
+    if (!fixed) setPage('move');
+  }, [fixed, page]);
 
   useEffect(() => {
     const host = viewport.current;
@@ -263,10 +285,31 @@ export default function StudioPanel({ visible, lab, imported, markerRun, markerA
   const tracking = mode === 'manual' ? '手動視点' :
     !feed ? '計測を開始してください' : pose?.blocked && feed.permission ? permissionLabels[feed.permission.state] :
       pose?.held ? '最終観測を保持' : pose?.observation ? '姿勢同期中' : pose?.detail ?? pose?.unavailable ?? '姿勢待ち';
+  const pageIndex = fixedPages.findIndex(({ id }) => id === page);
+  const hybridPage = page === 'estimate-settings' || page === 'estimate-controls' || page === 'capture' ? page : undefined;
+  const shotControls = <div className="studio-shot">
+    <button className="primary" disabled={busy || status !== 'ready'} onClick={() => { void capture(); }}>
+      {busy ? '撮影中…' : '静止画を撮る'}
+    </button>
+    {shot && <>
+      <a href={shot.imageUrl} download={`${shot.name}.png`}>PNGを保存</a>
+      <a href={shot.metadataUrl} download={`${shot.name}.json`}>撮影情報を保存</a>
+    </>}
+    {error && <p className="notice error" role="alert">{error}</p>}
+  </div>;
 
   return <section className="panel studio-panel" aria-labelledby="studio-heading">
     <div className="studio-heading"><h2 id="studio-heading">模擬撮影</h2>
-      <span className="status" role="status">{tracking}</span></div>
+      <span className="status" role="status">{tracking}</span>
+      {fixed && <div className="studio-fixed-actions">{captureButton}<button type="button" onClick={closeFixed}>閉じる</button></div>}
+    </div>
+    {fixed && <nav className="monitor-pages studio-pages" aria-label="模擬撮影の表示切り替え">
+      <button type="button" disabled={pageIndex === 0} onClick={() => setPage(fixedPages[pageIndex - 1].id)}>前へ</button>
+      <select aria-label="表示を選択" value={page} onChange={(event) => setPage(event.target.value as FixedPage)}>
+        {fixedPages.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+      </select>
+      <button type="button" disabled={pageIndex === fixedPages.length - 1} onClick={() => setPage(fixedPages[pageIndex + 1].id)}>次へ</button>
+    </nav>}
     <div className="studio-layout">
       <div className="studio-view">
         <div className="studio-viewport" ref={viewport} tabIndex={0} aria-label="仮想カメラのプレビュー"
@@ -300,19 +343,10 @@ export default function StudioPanel({ visible, lab, imported, markerRun, markerA
           <span>カメラ位置 XYZ · {position.map((value) => format(value, 2)).join(' / ')} m</span>
           <span>PNG · {imageSize.width} × {imageSize.height}</span>
         </div>
-        <div className="studio-shot">
-          <button className="primary" disabled={busy || status !== 'ready'} onClick={() => { void capture(); }}>
-            {busy ? '撮影中…' : '静止画を撮る'}
-          </button>
-          {shot && <>
-            <a href={shot.imageUrl} download={`${shot.name}.png`}>PNGを保存</a>
-            <a href={shot.metadataUrl} download={`${shot.name}.json`}>撮影情報を保存</a>
-          </>}
-        </div>
-        {error && <p className="notice error" role="alert">{error}</p>}
+        {!fixed && shotControls}
       </div>
       <div className="studio-controls">
-        <div className="studio-options">
+        {(!fixed || page === 'scene') && <div className="studio-options">
           <label>視点の操作<select value={mode} onChange={(event) => {
             const value = event.target.value as RotationMode;
             controls.setMode(value);
@@ -326,24 +360,28 @@ export default function StudioPanel({ visible, lab, imported, markerRun, markerA
           </select></label>
           <label className="studio-motion"><input type="checkbox" checked={settings.moving}
             onChange={(event) => changeSettings({ ...settings, moving: event.target.checked })} />動くターゲット</label>
-        </div>
-        <div className="studio-move">
-          <MovementStick onMove={(right, forward) => { stick.current = { right, forward, up: 0 }; }} />
-          <div><button onClick={() => nudge(1)}>上昇</button><button onClick={() => nudge(-1)}>下降</button></div>
-        </div>
-        <div className="studio-reset">
-          <button onClick={() => {
-            controls.resetPosition();
-            hybrid.reinitialize();
-            syncLocal('home-position');
-          }}>位置をリセット</button>
-          <button onClick={() => { controls.resetRotation(); dirty.current = true; }}>向きをリセット</button>
-        </div>
-        <p className="hint">プレビュー上で WASD／矢印キーで水平移動、Q／Eで昇降。手動視点はドラッグで回転します。</p>
-        <HybridControls snapshot={local} configure={configureLocal} hasTrace={hasTrace}
+        </div>}
+        {(!fixed || page === 'move') && <>
+          <div className="studio-move">
+            <MovementStick onMove={(right, forward) => { stick.current = { right, forward, up: 0 }; }} />
+            <div><button onClick={() => nudge(1)}>上昇</button><button onClick={() => nudge(-1)}>下降</button></div>
+          </div>
+          <div className="studio-reset">
+            <button onClick={() => {
+              controls.resetPosition();
+              hybrid.reinitialize();
+              syncLocal('home-position');
+            }}>位置をリセット</button>
+            <button onClick={() => { controls.resetRotation(); dirty.current = true; }}>向きをリセット</button>
+          </div>
+          {!fixed && <p className="hint">プレビュー上で WASD／矢印キーで水平移動、Q／Eで昇降。手動視点はドラッグで回転します。</p>}
+        </>}
+        {fixed && page === 'capture' && shotControls}
+        {(!fixed || hybridPage) && <HybridControls snapshot={local} configure={configureLocal} hasTrace={hasTrace}
+          page={fixed ? hybridPage : undefined}
           toggle={() => { hybrid.toggle(); syncLocal(local.buttonRunning ? 'button-stop' : 'button-start'); }}
           rebase={() => { hybrid.reinitialize(); syncLocal('local-rebase'); }}
-          saveTrace={() => { if (trace.current?.size) downloadFile('hybrid_control.json', trace.current.export(APP_VERSION), 'application/json'); }} />
+          saveTrace={() => { if (trace.current?.size) downloadFile('hybrid_control.json', trace.current.export(APP_VERSION), 'application/json'); }} />}
       </div>
     </div>
   </section>;
