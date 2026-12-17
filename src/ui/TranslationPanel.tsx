@@ -5,6 +5,7 @@ import { inertialSettings, InertialRun } from '../estimation/inertial';
 import type { InertialRow, InertialState, Vec3 } from '../estimation/inertial';
 import type { Recordings } from '../recording/session';
 import { downloadFile } from '../storage/files';
+import { artifactPaths } from '../storage/archive';
 import { readMarkerRun } from '../vision/types';
 import type { MarkerRun } from '../vision/types';
 import { format } from './Diagnostics';
@@ -82,9 +83,10 @@ interface Props {
   active: boolean;
   sessionId: string | null;
   inputKind: string | null;
+  onArtifact: (path: string, content: string | null) => void;
 }
 
-export default function TranslationPanel({ recordings, marker, active, sessionId, inputKind }: Props) {
+export default function TranslationPanel({ recordings, marker, active, sessionId, inputKind, onArtifact }: Props) {
   const [rows, setRows] = useState<readonly InertialRow[]>([]);
   const [busy, setBusy] = useState(false);
   const [method, setMethod] = useState<Method>('zupt');
@@ -120,6 +122,12 @@ export default function TranslationPanel({ recordings, marker, active, sessionId
       if (run.advance(512)) { timer.current = window.setTimeout(step, 0); return; }
       timer.current = null;
       setRows(run.rows);
+      onArtifact(artifactPaths.inertial, estimateCsv(run.rows));
+      onArtifact(artifactPaths.inertialSettings, JSON.stringify({
+        schemaVersion: 1, algorithmVersion: 1, sessionId, inputKind, settings: inertialSettings,
+        source: 'motion.csv + orientation.csv', motionCount: run.rows.length,
+        lastMotionTMs: run.rows.at(-1)?.tMs ?? null,
+      }));
       setBusy(false);
     };
     step();
@@ -138,12 +146,22 @@ export default function TranslationPanel({ recordings, marker, active, sessionId
       }
       const reference = readReference(refText);
       const alignment = { toleranceMs, cameraOffsetMs, markerToWorldDeg: markerToWorldDeg ?? null };
-      setComparison({ reference, alignment, metrics: compareTranslation(rows, markerRun, reference, alignment) });
+      const next = { reference, alignment, metrics: compareTranslation(rows, markerRun, reference, alignment) };
+      setComparison(next);
+      onArtifact(artifactPaths.evaluation, evaluationJson(next));
       setError('');
     } catch (cause) {
       setComparison(null);
       setError(cause instanceof Error ? cause.message : String(cause));
     }
+  }
+
+  function evaluationJson(result: NonNullable<typeof comparison>): string {
+    return JSON.stringify({
+      schemaVersion: 1, algorithmVersion: 1, sessionId, inputKind, settings: inertialSettings, notes, ...result,
+      referenceSource: 'independent-manual-measurement', calibrationId: markerRun?.calibration.id ?? null,
+      markerTimeSources: [...new Set(markerRun?.rows.map((row) => row.timeSource) ?? [])],
+    }, null, 2);
   }
 
   return <section id="translation" className="panel translation-panel" aria-labelledby="translation-heading">
@@ -172,7 +190,10 @@ export default function TranslationPanel({ recordings, marker, active, sessionId
         void (async () => {
           try {
             if (file.size > 4 * 1024 * 1024) throw new Error('マーカー記録が4 MiBを超えています。');
-            setRestored(readMarkerRun(JSON.parse(await file.text()), sessionId));
+            const next = readMarkerRun(JSON.parse(await file.text()), sessionId);
+            setRestored(next);
+            onArtifact(artifactPaths.marker, JSON.stringify(next));
+            onArtifact(artifactPaths.intrinsics, JSON.stringify(next.calibration));
             setComparison(null);
             setError('');
           } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
@@ -208,11 +229,12 @@ export default function TranslationPanel({ recordings, marker, active, sessionId
         onChange={(event) => setNotes(event.target.value)} /></label>
     <div className="pipeline-actions">
       <button disabled={active || busy || (rows.length > 0 && !current) || (!rows.length && !markerRun) || !refText.trim()} onClick={evaluate}>誤差を比較</button>
-      <button disabled={active || busy || (rows.length > 0 && !current) || !comparison} onClick={() => downloadFile('translation_evaluation.json', JSON.stringify({
-        schemaVersion: 1, algorithmVersion: 1, sessionId, inputKind, settings: inertialSettings, notes, ...comparison,
-        referenceSource: 'independent-manual-measurement', calibrationId: markerRun?.calibration.id ?? null,
-        markerTimeSources: [...new Set(markerRun?.rows.map((row) => row.timeSource) ?? [])],
-      }, null, 2), 'application/json')}>評価結果を保存</button>
+      <button disabled={active || busy || (rows.length > 0 && !current) || !comparison} onClick={() => {
+        if (!comparison) return;
+        const content = evaluationJson(comparison);
+        onArtifact(artifactPaths.evaluation, content);
+        downloadFile('translation_evaluation.json', content, 'application/json');
+      }}>評価結果を保存</button>
     </div>
     {error && <p className="notice error" role="alert">{error}</p>}
     {comparison && (!rows.length || current) && <div className="table-wrap"><table className="translation-results">

@@ -4,10 +4,14 @@ import type { InputMode } from '../core/samples';
 import type { EstimatorId } from '../estimation/motionEstimator';
 import { browserLab } from '../recording/lab';
 import { APP_VERSION, csvNames } from '../recording/session';
+import type { Capture } from '../recording/media';
+import { artifactPaths, readArchive, sessionArchive, writeArchive } from '../storage/archive';
+import type { SessionArchive } from '../storage/archive';
 import { writeCsv } from '../storage/csv';
-import { downloadFile, importFiles, metadataFromImport } from '../storage/files';
+import { downloadBlob, downloadFile, importFiles, metadataFromImport } from '../storage/files';
 import type { ImportedSession } from '../storage/files';
 import type { MarkerRun } from '../vision/types';
+import { readMarkerRun } from '../vision/types';
 import { format, SensorStatus } from './Diagnostics';
 import { FixedMonitor } from './FixedMonitor';
 import type { MonitorDestination, MonitorSection, MonitorSlot } from './FixedMonitor';
@@ -17,9 +21,10 @@ import { CameraPanel, FilesPanel } from './SidePanels';
 import type { FileKind } from './SidePanels';
 
 const modes: Record<InputMode, string> = { device: '端末センサー', still: '疑似入力 · 静止', sine: '疑似入力 · 正弦波' };
-const tabs = { measure: '計測', processing: '演算', camera: 'カメラ診断', files: '記録', translation: '並進評価', studio: '模擬撮影' };
+const tabs = { measure: '計測', processing: '演算', camera: 'カメラ診断', files: '記録', translation: '並進評価', studio: '模擬撮影', replay: '再生' };
 const TranslationPanel = lazy(() => import('./TranslationPanel'));
 const StudioPanel = lazy(() => import('./StudioPanel'));
+const ReplayPanel = lazy(() => import('./ReplayPanel'));
 const mobileLayout = '(max-width: 900px), (hover: none) and (pointer: coarse) and (max-width: 1100px)';
 
 export default function App() {
@@ -34,6 +39,8 @@ export default function App() {
   const [studioEstimator, setStudioEstimator] = useState<EstimatorId>('imu');
   const [inputRevision, setInputRevision] = useState(0);
   const [input, setInput] = useState<ImportedSession | null>(null);
+  const [archive, setArchive] = useState<SessionArchive | null>(null);
+  const [liveReplay, setLiveReplay] = useState<SessionArchive | null>(null);
   const [importing, setImporting] = useState(false);
   const [error, setError] = useState('');
   const [cursor, setCursor] = useState<number | null>(null);
@@ -86,17 +93,25 @@ export default function App() {
   const stats = useMemo(() => input?.diagnostics ?? session?.diagnostics(), [input, session, second, revision]);
   const comparison = useMemo(() => input ? undefined : session?.comparison(), [input, session, second, revision]);
   const recordings = input?.recordings ?? session?.recordings;
-  const last = input?.endMs ?? session?.lastTime ?? 0;
+  const last = input?.endMs ?? Math.max(session?.lastTime ?? 0, session?.captures.items.at(-1)?.endMs ?? 0);
   const elapsed = active ? Math.max(last, time) : last;
   const total = recordings ? recordings.motion.length + recordings.orientation.length + recordings.camera.length : 0;
   const captureLabel = input ? '読み込み済み' : lab.waiting ? 'センサー許可待ち' :
-    lab.sensorsActive || lab.cameraStatus.state === 'playing' ? '記録中' :
+    lab.video.stopping ? '動画を確定中' : lab.shooting ? '静止画を取得中' :
+    lab.sensorsActive || lab.cameraStatus.state === 'playing' || lab.video.source ? '記録中' :
     lab.cameraActive ? 'カメラ開始待ち' : session ? '停止中' : '待機中';
   const originalKind = input?.metadata?.inputKind;
   const sourceKind = input ? typeof originalKind === 'string' ? originalKind : null :
     session?.sensorMode === 'device' ? 'browser-api' : session?.sensorMode ? 'synthetic' : null;
   const analysisSession = input ? typeof input.metadata?.sessionId === 'string' ? input.metadata.sessionId : null : session?.identity.sessionId ?? null;
   const currentMarker = !input && markerRun?.sessionId === analysisSession ? markerRun : null;
+  const loadedMarker = useMemo(() => {
+    const saved = archive?.artifacts.get(artifactPaths.marker);
+    if (!analysisSession || !saved) return null;
+    try { return readMarkerRun(JSON.parse(saved), analysisSession); }
+    catch { return null; }
+  }, [archive, analysisSession]);
+  const replay = archive ?? (input ? { input, captures: [], artifacts: new Map() } : liveReplay);
   const studioTracksMarker = !input && tab === 'studio' && studioEstimator === 'marker';
   const studioShowsCamera = tab === 'studio' && (studioTracksMarker || lab.cameraActive);
   const importLabel = originalKind === 'synthetic' ? '読み込んだ疑似入力' : originalKind === 'browser-api' ? '読み込んだ端末入力' : '読み込んだデータ';
@@ -150,10 +165,16 @@ export default function App() {
     setError('');
     setImporting(true);
     try {
-      setInput(await importFiles(files, input));
+      const zip = files.find((file) => /\.zip$/i.test(file.name));
+      if (zip && files.length !== 1) throw new Error('セッションZIPは1つずつ選択してください。');
+      const next = zip ? await readArchive(zip) : null;
+      const loaded = next?.input ?? await importFiles(files, input);
+      setInput(loaded);
+      setArchive(next ?? (archive && loaded.recordings === input?.recordings ? { ...archive, input: loaded } : null));
+      setLiveReplay(null);
       setInputRevision((value) => value + 1);
       setCursor(null);
-      setTab('measure');
+      setTab(next ? 'replay' : 'measure');
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -161,16 +182,49 @@ export default function App() {
     }
   }
 
-  function download(kind: FileKind): void {
+  function storeArtifact(path: string, content: string | null): void {
+    const updateFiles = (files: Map<string, string>) => {
+      if (content === null) files.delete(path);
+      else files.set(path, content);
+    };
+    if (input) setArchive((current) => {
+      if (current && current.input.recordings !== input.recordings) return current;
+      const artifacts = new Map(current?.artifacts);
+      updateFiles(artifacts);
+      return { input, captures: current?.captures ?? [], artifacts };
+    });
+    else if (session) updateFiles(session.artifacts);
+  }
+
+  async function download(kind: FileKind): Promise<void> {
     if (lab.active || importing || !recordings) return;
     setError('');
     try {
-      if (kind === 'metadata') {
+      if (kind === 'archive') {
+        const source = input ? replay : session && sessionArchive(session);
+        if (!source) return;
+        setImporting(true);
+        try {
+          const blob = await writeArchive(source);
+          downloadBlob('motion-imaging-session.zip', blob);
+        } finally { setImporting(false); }
+      } else if (kind === 'metadata') {
         const metadata = input ? metadataFromImport(input) : session?.metadata();
         downloadFile('metadata.json', JSON.stringify(metadata, null, 2) + '\n', 'application/json');
       } else downloadFile(csvNames[kind], writeCsv(kind, recordings), 'text/csv;charset=utf-8');
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
+    }
+  }
+
+  function adjustCapture(capture: Capture): void {
+    if (!replay) return;
+    const captures = replay.captures.map((item) => item.id === capture.id ? capture : item);
+    if (input) setArchive({ ...replay, captures });
+    else if (session) {
+      const i = session.captures.items.findIndex(({ id }) => id === capture.id);
+      if (i >= 0) session.captures.items[i] = capture;
+      setLiveReplay({ ...replay, captures });
     }
   }
 
@@ -187,7 +241,7 @@ export default function App() {
           <h1>計測ワークスペース</h1>
           <div className="workspace-actions">
             <span className={`status ${active ? 'status-live' : ''}`} role="status"><i aria-hidden="true" />{captureLabel}</span>
-            {canMonitor && tab !== 'studio' && <button type="button" className="wave-monitor-button" onClick={() => openMonitor(tab === 'processing' ? 'processing' : 'measure')}>固定表示</button>}
+            {canMonitor && tab !== 'studio' && tab !== 'replay' && <button type="button" className="wave-monitor-button" onClick={() => openMonitor(tab === 'processing' ? 'processing' : 'measure')}>固定表示</button>}
             {canMonitor && tab === 'studio' && <button ref={studioOpener} type="button" className="wave-monitor-button" onClick={openStudioFixed}>固定表示</button>}
           </div>
         </div>
@@ -204,9 +258,11 @@ export default function App() {
             )}
           </div>
           <div className="control-buttons">
-            {input ? <button onClick={() => { setInput(null); setCursor(null); setError(''); }}>ライブ計測に戻る</button> : <>
+            {input ? <button disabled={importing} onClick={() => {
+              setInput(null); setArchive(null); setCursor(null); setError(''); setTab('measure');
+            }}>ライブ計測に戻る</button> : <>
               {captureButton}
-              <button disabled={active || importing || !session} onClick={() => { lab.reset(); setCursor(null); setError(''); }}>リセット</button>
+              <button disabled={active || importing || !session} onClick={() => { lab.reset(); setLiveReplay(null); setCursor(null); setError(''); }}>リセット</button>
             </>}
           </div>
           <dl className="totals">
@@ -216,15 +272,17 @@ export default function App() {
           {!input && <SensorStatus lab={lab} />}
         </section>
         {error && <p className="notice error" role="alert">{error}</p>}
+        {!input && lab.video.error && <p className="notice error" role="alert">{lab.video.error}</p>}
         {warning && <p className="notice" role="status">{warning}</p>}
         {!window.isSecureContext && <p className="notice">カメラと端末センサーには HTTPS が必要です。疑似入力とファイル読み込みを使用できます。</p>}
         <nav className="workspace-nav" aria-label="ワークスペース">
           {(Object.keys(tabs) as (keyof typeof tabs)[]).map((key) => <button key={key} aria-controls={key}
             className={key === 'camera' || key === 'files' ? 'mobile-only' : undefined}
-            aria-pressed={tab === key} onClick={() => {
+            aria-pressed={tab === key} disabled={key === 'replay' && (active || importing || (!input && !session))} onClick={() => {
               setTab(key);
               if (key === 'translation') setShowTranslation(true);
               if (key === 'studio') setShowStudio(true);
+              if (key === 'replay' && !input && session) setLiveReplay(sessionArchive(session));
             }}>{tabs[key]}</button>)}
         </nav>
         {studioInlineHeight > 0 && <div style={{ height: studioInlineHeight }} aria-hidden="true" />}
@@ -243,7 +301,7 @@ export default function App() {
           onClose={(event) => {
             if (event.target === event.currentTarget && !event.currentTarget.open) closeStudioFixed();
           }}>
-          <div className="workspace-region" hidden={tab === 'translation' || tab === 'studio' && !studioShowsCamera}>
+          <div className="workspace-region" hidden={tab === 'translation' || tab === 'replay' || tab === 'studio' && !studioShowsCamera}>
             <div className={tab === 'processing' ? 'workspace processing-active' : 'workspace'}>
               <Measurement className={classFor('measure', 'measurement')} input={input} session={session}
                 active={active} elapsed={elapsed} cursor={cursor} setCursor={setCursor} total={total} stats={stats}
@@ -253,14 +311,22 @@ export default function App() {
                 <CameraPanel className={studioShowsCamera ? 'panel camera-panel studio-camera-panel' : classFor('camera', 'panel camera-panel')} lab={lab} input={input}
                   importing={importing} recordings={recordings} onStart={() => setCursor(null)} comparison={comparison}
                   acquire={!input && (studioTracksMarker || tab === 'camera' || (tab === 'measure' && !matchMedia(mobileLayout).matches))}
-                  onMarkerRun={setMarkerRun} onMarkerTracking={setMarkerActive} capture={captureButton}
+                  onMarkerRun={(run) => {
+                    setMarkerRun(run);
+                    if (session?.identity.sessionId === run.sessionId) {
+                      session.artifacts.delete(artifactPaths.marker);
+                      session.artifactSources.set(artifactPaths.marker, () => JSON.stringify(run));
+                      session.artifacts.set(artifactPaths.intrinsics, JSON.stringify(run.calibration));
+                    }
+                  }} onMarkerTracking={setMarkerActive} capture={captureButton}
                   compact={studioShowsCamera} keepTracking={studioTracksMarker} />
                 <FilesPanel className={classFor('files', 'panel files-panel')} lab={lab} active={active} importing={importing}
-                  input={input} recordings={recordings} total={total} onDownload={download} onImport={(files) => void loadFiles(files)} />
+                  input={input} recordings={recordings} total={total} onDownload={(kind) => void download(kind)} onImport={(files) => void loadFiles(files)} />
               </aside>
             </div>
             <div id="processing" hidden={tab !== 'processing'}>
               <PipelinePanel visible={tab === 'processing'} recordings={recordings} elapsed={elapsed} live={active}
+                saveSettingsTo={input ? undefined : session ?? undefined}
                 liveOrientation={!input && (tab === 'processing' || monitor?.section === 'processing') ? lab.liveOrientation : null}
                 monitor={monitor?.section === 'processing' ? monitorSlot : undefined} monitorOpen={!!monitor}
                 onMonitor={canMonitor ? (page) => openMonitor('processing', page) : undefined} />
@@ -268,13 +334,18 @@ export default function App() {
           </div>
           {showTranslation && <div hidden={tab !== 'translation'}><Suspense fallback={<p className="hint">並進評価を準備中…</p>}>
             <TranslationPanel key={input ? `import-${inputRevision}` : analysisSession ?? 'empty'}
-              recordings={recordings} marker={currentMarker} active={active} sessionId={analysisSession} inputKind={sourceKind} />
+              recordings={recordings} marker={currentMarker ?? loadedMarker} active={active} sessionId={analysisSession} inputKind={sourceKind}
+              onArtifact={storeArtifact} />
           </Suspense></div>}
+          {tab === 'replay' && replay && !active && <Suspense fallback={<p className="hint">再生画面を準備中…</p>}>
+            <ReplayPanel key={input ? `import-${inputRevision}` : analysisSession ?? 'live'} archive={replay}
+              onCapture={adjustCapture} onSave={() => void download('archive')} />
+          </Suspense>}
           {showStudio && <div id="studio" hidden={tab !== 'studio'}><Suspense fallback={<div>
             <p className="hint">模擬撮影を準備中…</p>
             {studioFixed && <button type="button" onClick={closeStudioFixed}>閉じる</button>}
           </div>}>
-            <StudioPanel visible={tab === 'studio'} lab={lab} imported={!!input}
+            <StudioPanel visible={tab === 'studio'} lab={lab} imported={!!input} importing={importing}
               markerRun={currentMarker} markerActive={markerActive} onEstimator={setStudioEstimator}
               fixed={studioFixed} closeFixed={closeStudioFixed} captureButton={captureButton} />
           </Suspense></div>}

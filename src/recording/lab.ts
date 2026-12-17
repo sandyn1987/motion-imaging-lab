@@ -6,6 +6,8 @@ import { BrowserSensors, browserSensorEnvironment } from '../sources/sensors';
 import type { SensorEnvironment, SensorPermissions, StreamPermission } from '../sources/sensors';
 import { startSynthetic } from '../sources/synthetic';
 import { MAX_SAMPLES } from './limits';
+import { VideoCapture } from './media';
+import type { CameraKind } from './media';
 import { Session } from './session';
 import type { SensorId, SessionIdentity } from './session';
 
@@ -30,6 +32,7 @@ export class Lab {
   cameraStatus: CameraStatus = { state: 'idle' };
   permissions: SensorPermissions;
   warning: string | null = null;
+  readonly video = new VideoCapture(() => this.changed());
   private stopSynthetic: (() => void) | null = null;
   private sensorStartMs = 0;
   private orientationStartIndex = 0;
@@ -39,6 +42,7 @@ export class Lab {
   private lastReceived: Partial<Record<SensorId, number>> = {};
   private silent = new Set<SensorId>();
   private lastScrollTMs: number | null = null;
+  private pendingStills = 0;
 
   constructor(
     private readonly env: SensorEnvironment,
@@ -51,7 +55,8 @@ export class Lab {
   }
 
   get cameraActive(): boolean { return this.cameraStatus.state === 'starting' || this.cameraStatus.state === 'playing'; }
-  get active(): boolean { return this.sensorsActive || this.cameraActive; }
+  get shooting(): boolean { return this.pendingStills > 0; }
+  get active(): boolean { return this.sensorsActive || this.cameraActive || this.shooting || !!this.video.source; }
   get waiting(): boolean {
     return this.sensorsActive && this.mode === 'device' && STREAMS.some((key) => this.permissions[key].state === 'requesting');
   }
@@ -84,6 +89,18 @@ export class Lab {
   private ensureSession(): Session {
     this.session ??= new Session(this.identify(this.env.now(), this.env.screenAngle()), this.capacity);
     return this.session;
+  }
+
+  beginStill() {
+    const session = this.ensureSession();
+    this.pendingStills++;
+    this.changed();
+    return { session, startMs: this.time, finish: () => { this.pendingStills--; this.changed(); } };
+  }
+
+  startVideo(source: CameraKind, stream: MediaStream, details: unknown, release?: () => void): void {
+    const session = this.ensureSession();
+    this.video.start(source, stream, () => this.time, session.captures, details, release);
   }
 
   selectMode(mode: InputMode): void {
@@ -161,6 +178,9 @@ export class Lab {
       state: (status) => this.updateCamera(status),
       frame: (now, info) => {
         session.addFrame(now, info);
+        this.video.frame('real', { mediaTimeS: Number.isFinite(info.mediaTime) ? info.mediaTime : null,
+          presentedFrames: Number.isFinite(info.presentedFrames) ? info.presentedFrames : null },
+        now - session.identity.sessionT0Ms);
         this.checkLimit();
       },
     });
@@ -168,6 +188,7 @@ export class Lab {
 
   stopCamera(): void {
     if (!this.cameraActive) return;
+    this.video.stop('real', 'camera-stopped');
     this.camera.stop();
     this.updateCamera({ state: 'stopped' });
   }
@@ -179,6 +200,7 @@ export class Lab {
   private updateCamera(status: CameraStatus): void {
     const wasPlaying = this.previewRunning();
     this.cameraStatus = status;
+    if (status.state !== 'playing' || status.muted) this.video.stop('real', 'camera-interrupted');
     if (status.state === 'playing') {
       if (status.muted) this.session?.breakCamera();
       if (this.session) this.session.lastCamera = status;
@@ -200,7 +222,10 @@ export class Lab {
     if (state === this.visibility) return;
     this.visibility = state;
     if (!this.active) return;
-    if (state === 'hidden') this.finishScroll();
+    if (state === 'hidden') {
+      this.finishScroll();
+      this.video.stop(undefined, 'page-hidden');
+    }
     if (this.sensorsActive) this.orientationStartIndex = this.session?.orientation.rows.length ?? 0;
     this.session?.breakCapture();
     this.session?.mark(this.time, state === 'hidden' ? 'page-hidden' : 'page-visible');
@@ -230,6 +255,7 @@ export class Lab {
 
   handlePageHide(): void {
     if (this.active) this.session?.mark(this.time, 'page-interrupted');
+    this.video.stop(undefined, 'page-interrupted');
     this.stopSensors();
     this.stopCamera();
   }

@@ -4,6 +4,7 @@ import { toRadians } from '../core/samples';
 import type { Lab } from '../recording/lab';
 import { HybridTrace } from '../recording/hybridTrace';
 import { APP_VERSION } from '../recording/session';
+import type { Session } from '../recording/session';
 import { ImuMotionEstimator, MarkerMotionEstimator } from '../estimation/motionEstimator';
 import type { EstimatorId } from '../estimation/motionEstimator';
 import { densities, studio } from '../scenes/testStudio';
@@ -16,6 +17,7 @@ import { aspect, clipping, createStudioRenderer, imageSize } from '../simulation
 import type { StudioSettings } from '../simulation/studioRenderer';
 import { livePoseView } from '../visualization/pose';
 import { downloadFile } from '../storage/files';
+import { artifactPaths } from '../storage/archive';
 import type { MarkerRun } from '../vision/types';
 import { format, permissionLabels } from './Diagnostics';
 import { HybridControls } from './HybridControls';
@@ -53,6 +55,7 @@ interface StudioProps {
   visible: boolean;
   lab: Lab;
   imported: boolean;
+  importing: boolean;
   markerRun: MarkerRun | null;
   markerActive: boolean;
   onEstimator: (estimator: EstimatorId) => void;
@@ -62,7 +65,7 @@ interface StudioProps {
 }
 
 export default function StudioPanel({
-  visible, lab, imported, markerRun, markerActive, onEstimator, fixed, closeFixed, captureButton,
+  visible, lab, imported, importing, markerRun, markerActive, onEstimator, fixed, closeFixed, captureButton,
 }: StudioProps) {
   const [controls] = useState(() => new CameraController(studio.initialCamera));
   const [hybrid] = useState(() => new HybridPosition(controls.position));
@@ -82,6 +85,8 @@ export default function StudioPanel({
   const [page, setPage] = useState<FixedPage>('move');
   const viewport = useRef<HTMLDivElement>(null);
   const renderer = useRef<ReturnType<typeof createStudioRenderer> | null>(null);
+  const recordingCanvas = useRef<CanvasRenderingContext2D | null>(null);
+  const traceSession = useRef<Session | null>(null);
   const settingRef = useRef(settings);
   const shotRef = useRef<Shot | null>(null);
   const pressed = useRef(new Set<string>());
@@ -93,8 +98,15 @@ export default function StudioPanel({
   const alive = useRef(false);
 
   function appendTrace(event?: string): void {
-    const sessionId = acquisition.current.imported ? null : lab.session?.identity.sessionId ?? null;
-    trace.current?.append(hybrid.snapshot, performance.now(), sessionId, sessionId ? lab.time : null, event);
+    const current = trace.current;
+    if (!current) return;
+    const session = acquisition.current.imported ? null : lab.session;
+    const sessionId = session?.identity.sessionId ?? null;
+    if (session && sessionId && traceSession.current !== session) {
+      traceSession.current = session;
+      session.artifactSources.set(artifactPaths.hybrid, () => current.export(APP_VERSION, sessionId));
+    }
+    current.append(hybrid.snapshot, performance.now(), sessionId, sessionId ? lab.time : null, event);
   }
 
   function syncLocal(event: string): void {
@@ -123,7 +135,11 @@ export default function StudioPanel({
     setStatus('starting');
     let view: ReturnType<typeof createStudioRenderer>;
     try {
-      view = createStudioRenderer(host, (next) => { dirty.current = true; setStatus(next); });
+      view = createStudioRenderer(host, (next) => {
+        if (next === 'lost') lab.video.stop('virtual', 'graphics-interrupted');
+        dirty.current = true;
+        setStatus(next);
+      });
     } catch {
       setStatus('unsupported');
       return;
@@ -136,6 +152,7 @@ export default function StudioPanel({
     let animation = 0;
     let last = 0;
     let lastReadout = 0;
+    let lastCopy = -Infinity;
     let positionChanged = false;
     function release() {
       pressed.current.clear();
@@ -179,9 +196,20 @@ export default function StudioPanel({
       positionChanged ||= moved || tracked;
       const config = settingRef.current;
       if (config.moving && dt > 0 && dt <= 0.1) sceneTime.current += dt;
-      if (dirty.current || poseChanged || moved || tracked || config.moving) {
+      const context = recordingCanvas.current;
+      const copy = context && !lab.video.stopping && now - lastCopy >= 1000 / 30 - 2;
+      if (dirty.current || poseChanged || moved || tracked || config.moving || copy) {
         view.render(controls, config, sceneTime.current);
         dirty.current = false;
+      }
+      if (copy) {
+        view.copyFrame(context);
+        lastCopy = now;
+        const { positionM, qThreeWorldFromCamera } = controls.snapshot;
+        lab.video.frame('virtual', { mediaTimeS: null, presentedFrames: null, pose: {
+          positionM, qThreeWorldFromCamera, fovDeg: config.fovDeg, density: config.density,
+          sceneTimeS: sceneTime.current, moving: config.moving,
+        } });
       }
       if ((positionChanged || hybrid.settings.mode !== 'off') && now - lastReadout >= 100) {
         if (positionChanged) {
@@ -197,6 +225,7 @@ export default function StudioPanel({
     document.addEventListener('visibilitychange', visibility);
     host.addEventListener('blur', releaseKeyboard);
     return () => {
+      lab.video.stop('virtual', 'studio-hidden');
       window.cancelAnimationFrame(animation);
       window.removeEventListener('blur', release);
       document.removeEventListener('visibilitychange', visibility);
@@ -237,11 +266,14 @@ export default function StudioPanel({
 
   async function capture(): Promise<void> {
     const view = renderer.current;
-    if (capturing.current || !view || status !== 'ready') return;
+    if (capturing.current || !view || importing || status !== 'ready') return;
     capturing.current = true;
     setBusy(true);
     setError('');
+    const pending = imported ? null : lab.beginStill();
     try {
+      const session = pending?.session;
+      const requestMs = pending?.startMs ?? null;
       const feed = readPose(lab);
       controls.observe(feed.observation);
       const stamp = new Date();
@@ -253,8 +285,8 @@ export default function StudioPanel({
         observation.sessionId !== feed.observation.sessionId || observation.sample.seq !== feed.observation.sample.seq));
       const metadata = {
         schemaVersion: 1, appVersion: APP_VERSION, image: `${name}.png`, createdUtc: stamp.toISOString(),
-        sessionId: imported ? null : lab.session?.identity.sessionId ?? null,
-        sessionTimeMs: imported || !lab.session ? null : lab.time,
+        sessionId: session?.identity.sessionId ?? null,
+        sessionTimeMs: requestMs,
         scene: { id: studio.id, version: studio.version, featureDensity: config.density, movingTarget: config.moving, elapsedS: timeS },
         imageSize, projection: { type: 'perspective', verticalFovDeg: config.fovDeg, aspect,
           horizontalFovDeg: 2 * Math.atan(aspect * Math.tan(toRadians(config.fovDeg) / 2)) * 180 / Math.PI, ...clipping },
@@ -268,6 +300,10 @@ export default function StudioPanel({
       };
       const png = await view.png(controls, config, timeS);
       if (!alive.current) return;
+      if (session && lab.session === session) {
+        session.captures.add(png, { source: 'virtual', kind: 'image', startMs: requestMs, endMs: lab.time,
+          clock: 'image-request', offsetMs: 0, method: 'studio-png', details: metadata });
+      }
       const next = { name, imageUrl: URL.createObjectURL(png),
         metadataUrl: URL.createObjectURL(new Blob([JSON.stringify(metadata, null, 2) + '\n'], { type: 'application/json' })) };
       revoke(shotRef.current);
@@ -276,8 +312,35 @@ export default function StudioPanel({
     } catch (cause) {
       if (alive.current) setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
+      pending?.finish();
       capturing.current = false;
       if (alive.current) setBusy(false);
+    }
+  }
+
+  function toggleVideo(): void {
+    if (lab.video.source === 'virtual') { lab.video.stop('virtual'); return; }
+    const view = renderer.current;
+    if (!view || imported || importing || lab.video.source) return;
+    setError('');
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = 960;
+      canvas.height = 540;
+      const context = canvas.getContext('2d', { alpha: false });
+      if (!context || typeof canvas.captureStream !== 'function') throw new Error('このブラウザは仮想カメラの動画記録に対応していません。');
+      view.render(controls, settingRef.current, sceneTime.current);
+      view.copyFrame(context);
+      const stream = canvas.captureStream(30);
+      recordingCanvas.current = context;
+      lab.startVideo('virtual', stream, { widthPx: canvas.width, heightPx: canvas.height, requestedFps: 30,
+        sceneId: studio.id, sceneVersion: studio.version, projection: { type: 'perspective', aspect, ...clipping },
+        cameraCoordinates: 'three-world', quaternionOrder: 'xyzw' }, () => {
+        recordingCanvas.current = null;
+        stream.getTracks().forEach((track) => track.stop());
+      });
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
     }
   }
 
@@ -287,15 +350,22 @@ export default function StudioPanel({
       pose?.held ? '最終観測を保持' : pose?.observation ? '姿勢同期中' : pose?.detail ?? pose?.unavailable ?? '姿勢待ち';
   const pageIndex = fixedPages.findIndex(({ id }) => id === page);
   const hybridPage = page === 'estimate-settings' || page === 'estimate-controls' || page === 'capture' ? page : undefined;
+  const virtualRecording = lab.video.source === 'virtual';
   const shotControls = <div className="studio-shot">
-    <button className="primary" disabled={busy || status !== 'ready'} onClick={() => { void capture(); }}>
+    <button className="primary" disabled={busy || importing || status !== 'ready'} onClick={() => { void capture(); }}>
       {busy ? '撮影中…' : '静止画を撮る'}
+    </button>
+    <button type="button" className={virtualRecording ? 'stop' : undefined}
+      disabled={virtualRecording ? lab.video.stopping : imported || importing || busy || status !== 'ready' || !!lab.video.source}
+      onClick={toggleVideo}>
+      {virtualRecording ? (lab.video.stopping ? '動画を確定中…' : '仮想カメラの動画を停止') : '仮想カメラの動画を開始'}
     </button>
     {shot && <>
       <a href={shot.imageUrl} download={`${shot.name}.png`}>PNGを保存</a>
       <a href={shot.metadataUrl} download={`${shot.name}.json`}>撮影情報を保存</a>
     </>}
     {error && <p className="notice error" role="alert">{error}</p>}
+    {fixed && lab.video.error && <p className="notice error" role="alert">{lab.video.error}</p>}
   </div>;
 
   return <section className="panel studio-panel" aria-labelledby="studio-heading">

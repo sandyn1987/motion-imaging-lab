@@ -2,9 +2,10 @@ import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { MAX_PIPELINES } from '../pipeline/contracts';
 import type { Pipeline } from '../pipeline/contracts';
 import { initialPipelines, MAX_PRESET_BYTES, readPresets, writePresets } from '../pipeline/presets';
-import type { Recordings } from '../recording/session';
+import type { Recordings, Session } from '../recording/session';
 import type { LiveOrientation } from '../recording/lab';
 import { downloadFile } from '../storage/files';
+import { artifactPaths } from '../storage/archive';
 import { livePoseView, poseAngleIssue, recordedPoseAt } from '../visualization/pose';
 import { Waveform, WaveformDisplay } from '../visualization/Waveform';
 import { format, permissionLabels } from './Diagnostics';
@@ -27,9 +28,10 @@ interface Props {
   monitor?: MonitorSlot;
   monitorOpen: boolean;
   onMonitor?: (page: string) => void;
+  saveSettingsTo?: Session;
 }
 
-export function PipelinePanel({ visible, recordings, elapsed, live, liveOrientation, monitor, monitorOpen, onMonitor }: Props) {
+export function PipelinePanel({ visible, recordings, elapsed, live, liveOrientation, monitor, monitorOpen, onMonitor, saveSettingsTo }: Props) {
   const [pipelines, setPipelines] = useState<readonly Pipeline[]>(initialPipelines);
   const [selected, setSelected] = useState(initialPipelines[0].id);
   const [windowMs, setWindowMs] = useState(10_000);
@@ -47,6 +49,9 @@ export function PipelinePanel({ visible, recordings, elapsed, live, liveOrientat
   useEffect(() => {
     if (live) setCursor(null);
   }, [live]);
+  useEffect(() => {
+    if (saveSettingsTo) saveSettingsTo.artifacts.set(artifactPaths.pipelines, writePresets(pipelines));
+  }, [pipelines, saveSettingsTo]);
   if (!visible && !monitor) return null;
 
   const selectedPipeline = pipelines.find(({ id }) => id === selected) ?? pipelines[0];

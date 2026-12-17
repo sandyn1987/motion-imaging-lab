@@ -70,7 +70,7 @@ async function readUtf8(file: File): Promise<string> {
   catch { throw new Error('ファイルを UTF-8 として読み込めません。'); }
 }
 
-export async function importFiles(files: readonly File[], current: ImportedSession | null): Promise<ImportedSession> {
+export async function importFiles(files: readonly File[], current: ImportedSession | null, allowMetadataOnly = false): Promise<ImportedSession> {
   if (!files.length || files.length > 4) throw new Error('CSV と JSON を合わせて1〜4ファイル選択してください。');
   const data = { motion: [], orientation: [], camera: [] } as {
     motion: Recordings['motion']; orientation: Recordings['orientation']; camera: Recordings['camera'];
@@ -98,7 +98,7 @@ export async function importFiles(files: readonly File[], current: ImportedSessi
       throw new Error(`${file.name} — ${error instanceof Error ? error.message : String(error)}`);
     }
   }
-  if (!loaded.size) {
+  if (!loaded.size && !allowMetadataOnly) {
     if (!metadata || !current) throw new Error('少なくとも1つの CSV を選択してください。');
     return { ...current, metadata, warning: mismatch(current.recordings, current.loaded, metadata) };
   }
@@ -124,7 +124,11 @@ export function metadataFromImport(source: ImportedSession) {
 }
 
 export function downloadFile(name: string, content: string, type: string): void {
-  const url = URL.createObjectURL(new Blob([content], { type }));
+  downloadBlob(name, new Blob([content], { type }));
+}
+
+export function downloadBlob(name: string, blob: Blob): void {
+  const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
   link.download = name;

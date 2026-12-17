@@ -2,10 +2,13 @@ import { lazy, Suspense, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { Lab } from '../recording/lab';
 import { MAX_SAMPLES } from '../recording/limits';
+import { realStill } from '../recording/media';
 import { csvNames } from '../recording/session';
 import type { Recordings, StreamId } from '../recording/session';
 import { cameraRequest } from '../sources/camera';
 import type { ImportedSession } from '../storage/files';
+import { artifactPaths, captureFilename } from '../storage/archive';
+import { downloadBlob } from '../storage/files';
 import type { MarkerRun } from '../vision/types';
 import { Comparison, format } from './Diagnostics';
 
@@ -37,6 +40,8 @@ export function CameraPanel({
   const [visionOpen, setVisionOpen] = useState(false);
   const [showVision, setShowVision] = useState(false);
   const [inlineHeight, setInlineHeight] = useState(0);
+  const [shooting, setShooting] = useState(false);
+  const [shotError, setShotError] = useState('');
   const camera = lab.cameraStatus;
   const running = camera.state === 'playing';
   const status = running ? (camera.muted ? '映像中断' : '取得中') : camera.state === 'starting' ? '許可・開始待ち' : '停止中';
@@ -45,6 +50,35 @@ export function CameraPanel({
   const lastFrame = recordings?.camera.at(-1);
   const presentation = !input ? lab.session?.presentationDiagnostics : null;
   const cameraError = !input && (camera.state === 'error' || camera.state === 'unsupported') ? camera.message : null;
+  const realRecording = lab.video.source === 'real';
+  const ready = !input && !importing && running && !camera.muted;
+  const lastShot = !input && lab.session?.captures.items.filter(({ source, kind }) => source === 'real' && kind === 'image').at(-1);
+
+  async function takeShot(): Promise<void> {
+    if (!ready || !video.current || shooting) return;
+    const current = video.current;
+    const { session, startMs, finish } = lab.beginStill();
+    const details = { previewWidth: current.videoWidth, previewHeight: current.videoHeight, cameraSettings: settings ?? null };
+    setShotError('');
+    setShooting(true);
+    try {
+      const { blob, method } = await realStill(current);
+      if (lab.session !== session) return;
+      session.captures.add(blob, { source: 'real', kind: 'image', startMs, endMs: lab.time,
+        clock: 'image-request', offsetMs: 0, method, details });
+    } catch (cause) {
+      setShotError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      finish();
+      setShooting(false);
+    }
+  }
+
+  function toggleVideo(): void {
+    if (realRecording) { lab.video.stop('real'); return; }
+    const stream = video.current?.srcObject;
+    if (ready && stream instanceof MediaStream) lab.startVideo('real', stream, settings ?? null);
+  }
 
   function openVision(): void {
     const dialog = workspace.current;
@@ -93,7 +127,10 @@ export function CameraPanel({
           <Suspense fallback={<p className="hint">画像処理を準備中…</p>}>
             <CameraVision video={video} identity={input ? undefined : lab.session?.identity}
               playing={!input && running && !camera.muted} acquire={(visionOpen || keepTracking) && acquire}
-              onRun={onMarkerRun} onTracking={onMarkerTracking} />
+              onRun={onMarkerRun} onTracking={onMarkerTracking} onCalibration={(identity, calibration) => {
+                const session = lab.session;
+                if (session && session.identity === identity) session.artifacts.set(artifactPaths.intrinsics, JSON.stringify(calibration));
+              }} />
           </Suspense>
         </div>}
         <div className="camera-actions">
@@ -102,8 +139,20 @@ export function CameraPanel({
             else if (video.current) { onStart(); lab.startCamera(video.current); }
           }}>{lab.cameraActive ? 'カメラ停止' : 'カメラ開始'}</button>
           <button ref={opener} type="button" hidden={visionOpen} onClick={openVision}>内部校正・マーカー記録</button>
+          {!compact && !input && <>
+            <button type="button" disabled={!ready || shooting || !!lab.video.source} onClick={() => void takeShot()}>
+              {shooting ? '撮影中…' : '実カメラの静止画'}
+            </button>
+            <button type="button" className={realRecording ? 'stop' : undefined}
+              disabled={realRecording ? lab.video.stopping : !ready || shooting || !!lab.video.source} onClick={toggleVideo}>
+              {realRecording ? (lab.video.stopping ? '動画を確定中…' : '実カメラの動画を停止') : '実カメラの動画を開始'}
+            </button>
+            {lastShot && <button type="button" onClick={() => downloadBlob(captureFilename(lastShot).split('/')[1], lastShot.blob)}>実写画像を保存</button>}
+          </>}
           {visionOpen && capture}
           {cameraError && <p className="notice error" role="alert">{cameraError}</p>}
+          {shotError && <p className="notice error" role="alert">{shotError}</p>}
+          {visionOpen && lab.video.error && <p className="notice error" role="alert">{lab.video.error}</p>}
         </div>
       </dialog>
       {!compact && <>
@@ -133,7 +182,7 @@ const markerLabels: Record<string, string> = {
   'orientation-receiving-again': '端末姿勢受信再開', 'capacity-stop': '記録上限で停止', 'camera-error': 'カメラエラー',
 };
 
-export type FileKind = StreamId | 'metadata';
+export type FileKind = StreamId | 'metadata' | 'archive';
 interface FilesProps {
   className: string;
   lab: Lab;
@@ -161,13 +210,16 @@ export function FilesPanel({ className, lab, active, importing, input, recording
             <span className="file-action">{key === 'metadata' ? 'JSON' : 'CSV'} <span aria-hidden="true">↓</span></span>
           </button>;
         })}
+        <button type="button" disabled={active || importing || !recordings} onClick={() => onDownload('archive')}>
+          <span className="filename">セッションZIPを保存</span><span className="file-action" aria-hidden="true">ZIP ↓</span>
+        </button>
       </div>
       <progress className="capacity" value={Math.min(total, MAX_SAMPLES)} max={MAX_SAMPLES} aria-label="記録容量" />
-      <p className="hint">{format(total, 0)} / {format(MAX_SAMPLES, 0)} 件 {active && '· 計測とカメラを停止して保存'}</p>
-      <input hidden ref={picker} type="file" accept=".csv,.json,text/csv,application/json" multiple
+      <p className="hint">{format(total, 0)} / {format(MAX_SAMPLES, 0)} 件 {active && '· 計測・カメラ・動画を停止して保存'}</p>
+      <input hidden ref={picker} type="file" accept=".zip,.csv,.json,application/zip,text/csv,application/json" multiple
         onChange={(e) => { const files = Array.from(e.currentTarget.files ?? []); e.currentTarget.value = ''; onImport(files); }} />
       <button className="import-button" disabled={active || importing} onClick={() => picker.current?.click()}>
-        {importing ? 'ファイルを検証中…' : 'CSV / JSON を読み込む'}
+        {importing ? 'ファイルを処理中…' : 'ZIP / CSV / JSON を読み込む'}
       </button>
       {markers.length > 0 && <ul className="marker-list">
         {markers.map((marker, index) => <li key={index}><time>{format(marker.tMs / 1000)} s</time> {markerLabels[marker.kind]}</li>)}

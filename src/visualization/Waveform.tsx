@@ -20,6 +20,7 @@ export interface WaveformProps {
   baseLine?: Line;
   overlays?: readonly Overlay[];
   showLatest?: boolean;
+  cursorMs?: number;
 }
 
 function formatAxis(value: number): string {
@@ -137,6 +138,18 @@ function draw(canvas: HTMLCanvasElement, props: WaveformProps): void {
         ctx.fill();
       }
     }
+  }
+
+  if (props.cursorMs !== undefined && props.cursorMs >= props.start && props.cursorMs <= props.end) {
+    const x = xAt(props.cursorMs);
+    ctx.setLineDash([4, 3]);
+    ctx.strokeStyle = '#182e2b';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(x, top);
+    ctx.lineTo(x, bottom);
+    ctx.stroke();
+    ctx.setLineDash([]);
   }
 
   if (!drawable) {

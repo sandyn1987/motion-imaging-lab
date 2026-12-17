@@ -15,6 +15,7 @@ interface Props {
   acquire: boolean;
   onRun: (run: MarkerRun) => void;
   onTracking: (active: boolean) => void;
+  onCalibration: (identity: SessionIdentity | undefined, calibration: Intrinsics) => void;
 }
 
 const poseLabels: Record<MarkerRow['status'], string> = {
@@ -22,7 +23,7 @@ const poseLabels: Record<MarkerRow['status'], string> = {
   ambiguous: '姿勢の候補を区別できません', 'poor-fit': '再投影誤差が大きすぎます', 'invalid-pose': '有効な姿勢なし',
 };
 
-export default function CameraVision({ video, identity, playing, acquire, onRun, onTracking }: Props) {
+export default function CameraVision({ video, identity, playing, acquire, onRun, onTracking, onCalibration }: Props) {
   const backend = useRef<VisionWorker | null>(null);
   const canvas = useRef<HTMLCanvasElement | null>(null);
   const calibrationFile = useRef<HTMLInputElement>(null);
@@ -186,7 +187,7 @@ export default function CameraVision({ video, identity, playing, acquire, onRun,
             perform(async () => {
               if (file.size > 32_768) throw new Error('校正ファイルが32 KiBを超えています。');
               const next = validateCalibration(JSON.parse(await file.text()));
-              if (alive.current) setCalibration(next);
+              if (alive.current) { setCalibration(next); onCalibration(identity, next); }
             });
           }} />
         </div>
@@ -208,7 +209,7 @@ export default function CameraVision({ video, identity, playing, acquire, onRun,
           onClick={() => perform(addView)}>校正ショットを追加</button>
         <button disabled={busy || recording || !geometry || views.length < minCalibrationViews} onClick={() => perform(async () => {
           const next = await worker().request({ kind: 'calibrate', geometry: geometry!, squareM: Number(squareMm) / 1000, views });
-          if (alive.current) setCalibration(next);
+          if (alive.current) { setCalibration(next); onCalibration(identity, next); }
         })}>校正する</button>
       </div>
       <p className="hint" role="status">校正ショット {views.length}/{maxCalibrationViews} 枚（最低{minCalibrationViews}枚）

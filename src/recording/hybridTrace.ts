@@ -39,9 +39,11 @@ export class HybridTrace {
 
   get size(): number { return this.control.length + this.estimates.length; }
 
-  export(appVersion: string): string {
+  export(appVersion: string, sessionId?: string): string {
     return JSON.stringify({ schemaVersion: 1, appVersion, startedUtc: this.startedUtc,
       controlFrame: 'three-world', timeOrigin: 'traceTMs is monotonic time since first enabling local translation; estimate tMs and sessionTMs are session-relative',
-      dropped: this.dropped, estimates: this.estimates, control: this.control }, null, 2) + '\n';
+      dropped: this.dropped,
+      estimates: sessionId ? this.estimates.filter((row) => row.sessionId === sessionId) : this.estimates,
+      control: sessionId ? this.control.filter((row) => row.sessionId === sessionId) : this.control }, null, 2) + '\n';
   }
 }

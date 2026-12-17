@@ -52,6 +52,9 @@ export function createStudioRenderer(host: HTMLDivElement, report: (status: 'rea
 
   return {
     render,
+    copyFrame(context: CanvasRenderingContext2D): void {
+      context.drawImage(canvas, 0, 0, context.canvas.width, context.canvas.height);
+    },
     png(controls: CameraController, settings: StudioSettings, timeS: number): Promise<Blob> {
       return new Promise((resolve, reject) => {
         if (lost) throw new Error('WebGLの復帰を待ってください。');
