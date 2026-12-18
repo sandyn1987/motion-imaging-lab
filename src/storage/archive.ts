@@ -16,11 +16,15 @@ export const artifactPaths = {
   evaluation: 'estimation/translation_evaluation.json',
   hybrid: 'estimation/hybrid_control.json',
   pipelines: 'processed/pipelines.json',
+  visualOdometry: 'estimation/monocular_vo.json',
+  frameAlignment: 'calibration/time_offset.json',
+  features: 'vision/feature_tracks.csv',
+  opticalFlow: 'vision/optical_flow.csv',
 } as const;
 const artifacts = new Set<string>([
   ...Object.values(artifactPaths), 'settings.json', 'events.csv', 'ground_truth/virtual_pose.csv',
 ]);
-const directories = new Set(['video/', 'images/', 'processed/', 'ground_truth/', 'calibration/', 'estimation/', 'reference/']);
+const directories = new Set(['video/', 'images/', 'processed/', 'ground_truth/', 'calibration/', 'estimation/', 'reference/', 'vision/']);
 const videoPath = /^video\/(real|virtual)(?:-[1-9]\d?)?\.(mp4|webm)$/;
 const imagePath = /^images\/(real|virtual)(?:-[1-9]\d?)?\.(png|jpg|webp)$/;
 const framesPath = /^video\/(real|virtual)(?:-[1-9]\d?)?_frames\.csv$/;

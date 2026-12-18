@@ -1,14 +1,16 @@
-import type { Mat, MatVector, Size } from '@techstark/opencv-js';
+import type { KeyPointVector, Mat, MatVector, Size } from '@techstark/opencv-js';
 import cvScriptUrl from '@techstark/opencv-js/dist/opencv.js?url';
 import type { Vec3 } from '../estimation/inertial';
 import { boardSpec, maxCalibrationViews, minCalibrationViews, validateCalibration } from './types';
 import type { CalibrationView, FrameGeometry, Intrinsics, MarkerResult } from './types';
 
 type Deletable = { delete(): void };
-type Own = <T extends Deletable>(object: T) => T;
+export type Own = <T extends Deletable>(object: T) => T;
 type Dictionary = Deletable;
 type Board = Deletable & { generateImage(size: Size, image: Mat, margin: number, border: number): void };
-type Cv = typeof import('@techstark/opencv-js') & {
+export type Cv = typeof import('@techstark/opencv-js') & {
+  GFTTDetector: new (maxCorners: number, quality: number, minDistance: number, blockSize: number, harris: boolean, k: number) =>
+    Deletable & { detect(image: Mat, keypoints: KeyPointVector): void };
   aruco_CharucoBoard: new (size: Size, square: number, marker: number, dictionary: Dictionary, ids: Mat) => Board;
   aruco_CharucoParameters: new () => Deletable;
   aruco_DetectorParameters: new () => Deletable & { cornerRefinementMethod: number };
@@ -47,7 +49,7 @@ function openCv(): Promise<Cv> {
   })();
 }
 
-async function withCv<T>(action: (cv: Cv, own: Own) => T): Promise<T> {
+export async function withCv<T>(action: (cv: Cv, own: Own) => T): Promise<T> {
   const cv = await openCv();
   const allocations: Deletable[] = [];
   try {
@@ -79,7 +81,7 @@ export function printPattern(markerId: number | null) {
   });
 }
 
-function grayImage(cv: Cv, own: Own, image: ImageData): Mat {
+export function grayImage(cv: Cv, own: Own, image: ImageData): Mat {
   const rgb = own(cv.matFromImageData(image));
   const gray = own(new cv.Mat());
   cv.cvtColor(rgb, gray, cv.COLOR_RGBA2GRAY);

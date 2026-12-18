@@ -125,8 +125,8 @@ export function CameraPanel({
         </div>
         {showVision && <div className="camera-fixed-tools" hidden={!visionOpen}>
           <Suspense fallback={<p className="hint">画像処理を準備中…</p>}>
-            <CameraVision video={video} identity={input ? undefined : lab.session?.identity}
-              playing={!input && running && !camera.muted} acquire={(visionOpen || keepTracking) && acquire}
+            <CameraVision lab={lab} video={video} identity={input ? undefined : lab.session?.identity}
+              playing={!input && running && !camera.muted} acquire={(visionOpen || keepTracking) && acquire} flowVisible={visionOpen}
               onRun={onMarkerRun} onTracking={onMarkerTracking} onCalibration={(identity, calibration) => {
                 const session = lab.session;
                 if (session && session.identity === identity) session.artifacts.set(artifactPaths.intrinsics, JSON.stringify(calibration));

@@ -1,18 +1,22 @@
 import { useEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 import type { SessionIdentity } from '../recording/session';
+import type { Lab } from '../recording/lab';
 import { downloadFile } from '../storage/files';
 import { captureFrame, frameGeometry, trackMarkers, VisionWorker } from '../vision/browser';
 import type { MarkerCapture } from '../vision/browser';
 import { boardSpec, maxCalibrationViews, minCalibrationViews, sameGeometry, validateCalibration } from '../vision/types';
 import type { CalibrationView, FrameGeometry, Intrinsics, MarkerRow, MarkerRun } from '../vision/types';
 import { format } from './Diagnostics';
+import FlowPanel from './FlowPanel';
 
 interface Props {
+  lab: Lab;
   video: RefObject<HTMLVideoElement | null>;
   identity: SessionIdentity | undefined;
   playing: boolean;
   acquire: boolean;
+  flowVisible: boolean;
   onRun: (run: MarkerRun) => void;
   onTracking: (active: boolean) => void;
   onCalibration: (identity: SessionIdentity | undefined, calibration: Intrinsics) => void;
@@ -23,12 +27,13 @@ const poseLabels: Record<MarkerRow['status'], string> = {
   ambiguous: '姿勢の候補を区別できません', 'poor-fit': '再投影誤差が大きすぎます', 'invalid-pose': '有効な姿勢なし',
 };
 
-export default function CameraVision({ video, identity, playing, acquire, onRun, onTracking, onCalibration }: Props) {
+export default function CameraVision({ lab, video, identity, playing, acquire, flowVisible, onRun, onTracking, onCalibration }: Props) {
   const backend = useRef<VisionWorker | null>(null);
   const canvas = useRef<HTMLCanvasElement | null>(null);
   const calibrationFile = useRef<HTMLInputElement>(null);
   const alive = useRef(false);
-  const [mode, setMode] = useState<'calibration' | 'marker'>('calibration');
+  const [mode, setMode] = useState<'calibration' | 'marker' | 'flow'>('calibration');
+  const [showFlow, setShowFlow] = useState(false);
   const [setup, setSetup] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -156,6 +161,11 @@ export default function CameraVision({ video, identity, playing, acquire, onRun,
   }, [recordingHere, onTracking]);
 
   function selectMode(next: typeof mode): void {
+    if (next === 'flow' && mode !== 'flow') {
+      backend.current?.close();
+      backend.current = null;
+      setShowFlow(true);
+    }
     setMode(next);
     setSetup(false);
   }
@@ -164,9 +174,10 @@ export default function CameraVision({ video, identity, playing, acquire, onRun,
     <nav className="vision-mode monitor-sections" aria-label="カメラ作業の切り替え">
       <button type="button" aria-pressed={mode === 'calibration'} onClick={() => selectMode('calibration')}>内部校正</button>
       <button type="button" aria-pressed={mode === 'marker'} onClick={() => selectMode('marker')}>マーカー記録</button>
-      <button type="button" aria-controls="camera-vision-settings" aria-expanded={setup} onClick={() => setSetup(!setup)}>
+      <button type="button" aria-pressed={mode === 'flow'} disabled={busy || recording} onClick={() => selectMode('flow')}>画像推定</button>
+      {mode !== 'flow' && <button type="button" aria-controls="camera-vision-settings" aria-expanded={setup} onClick={() => setSetup(!setup)}>
         {setup ? '操作へ戻る' : '設定'}
-      </button>
+      </button>}
     </nav>
     {setup && <div id="camera-vision-settings" className="vision-settings">
       {mode === 'calibration' ? <>
@@ -230,6 +241,8 @@ export default function CameraVision({ video, identity, playing, acquire, onRun,
     </>}
     {setup && mode === 'calibration' && calibration && <p className="hint">{calibration.geometry.width}×{calibration.geometry.height} px · RMS {format(calibration.rmsPx, 3)} px
       {calibration.geometry.cameraId === null && ' · カメラID取得不可'}{calibration.geometry.zoom === null && ' · ズーム値取得不可'}</p>}
+    {showFlow && <div hidden={mode !== 'flow'}><FlowPanel lab={lab} video={video} calibration={calibration}
+      enabled={mode === 'flow' && flowVisible && playing && acquire && !!identity} /></div>}
     {busy && <p className="hint" role="status">画像処理中…</p>}
     {error && <p className="notice error" role="alert">{error}</p>}
   </div>;

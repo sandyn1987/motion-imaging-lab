@@ -186,6 +186,10 @@ th:first-child { text-align: left; }
 .vision-settings .vision-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 6px; }
 .vision-controls .hint { margin-top: 4px; }
 .vision-controls .notice { margin: 6px 0 0; }
+.flow-panel { min-width: 0; }
+.flow-panel select { min-width: 0; max-width: 100%; padding-inline: 8px; font-size: 13px; }
+.flow-graphic { display: block; width: 100%; height: clamp(68px, 15dvh, 145px); margin-top: 4px; background: #edf5f2; border-radius: 6px; }
+.flow-graphic text { font-size: 11px; fill: var(--muted); }
 @media (orientation: landscape) and (min-width: 560px) {
   .camera-workspace:modal {
     grid-template: "heading heading" auto "video tools" minmax(0, 1fr) "actions actions" auto /

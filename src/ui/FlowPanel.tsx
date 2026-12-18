@@ -1,0 +1,205 @@
+import { useEffect, useState } from 'react';
+import type { RefObject } from 'react';
+import type { Lab } from '../recording/lab';
+import { artifactPaths } from '../storage/archive';
+import { downloadFile } from '../storage/files';
+import { frameGeometry } from '../vision/browser';
+import { trackFlow } from '../vision/flowBrowser';
+import { featureCsv, flowCsv, resultJson } from '../vision/flowRecording';
+import type { FlowRun } from '../vision/flowRecording';
+import { flowCalibration, maxFlowFrames } from '../vision/flowTypes';
+import type { FlowObservation } from '../vision/flowTypes';
+import { compensatedTracks, evaluateAlignment, gyroRotationFor, GyroTimeline } from '../vision/gyroAlignment';
+import type { GyroAlignment, RotationPair } from '../vision/gyroAlignment';
+import { sameGeometry } from '../vision/types';
+import type { Intrinsics } from '../vision/types';
+import { correspondences } from '../vision/twoView';
+import { format } from './Diagnostics';
+
+const labels: Record<FlowObservation['status'], string> = {
+  initializing: '特徴点の取得', 'frame-gap': 'フレーム不連続・再初期化', ok: '方向・相対位置を取得',
+  'few-tracks': '追跡点不足', 'weak-consensus': '低品質・動体や外れ値の可能性',
+  'rotation-only': '回転で説明可能・並進を保留', 'low-parallax': '視差不足', planar: '平面優勢・並進を保留',
+  'pose-ambiguous': '相対姿勢が不定', 'map-lost': '相対軌跡の追跡喪失',
+};
+type Graph = 'flow' | 'residual' | 'path';
+
+function FlowGraphic({ run, graph }: { run: FlowRun; graph: Graph }) {
+  const last = run.rows.at(-1);
+  if (!last) return <p className="hint">画像を処理中…</p>;
+  if (graph === 'path') {
+    const latest = [...run.rows].reverse().find(({ observation }) => observation.location)?.observation.location;
+    if (!latest) return <p className="hint">有効な相対軌跡がありません。</p>;
+    const points = run.rows.flatMap(({ observation }) => observation.location?.segment === latest.segment ?
+      [observation.location.position] : []);
+    const extent = Math.max(1, ...points.map(([x, , z]) => Math.max(Math.abs(x), Math.abs(z))));
+    const xy = ([x, , z]: readonly number[]) => [180 + x * 66 / extent, 80 - z * 66 / extent];
+    let connected = false;
+    const commands = run.rows.flatMap(({ observation }) => {
+      const position = observation.location?.segment === latest.segment ? observation.location.position : null;
+      if (!position) { connected = false; return []; }
+      const command = (connected ? 'L' : 'M') + xy(position).join(',');
+      connected = true;
+      return [command];
+    });
+    return <svg className="flow-graphic" viewBox="0 0 360 160" role="img" aria-label="単眼VOの相対軌跡 XZ">
+      <path d="M12 80H348 M180 10V148" stroke="#a6bbb5" />
+      <path d={commands.join(' ')} stroke="#007e77" fill="none" strokeWidth="2" />
+      <circle cx={xy(latest.position)[0]} cy={xy(latest.position)[1]} r="4" fill="#ac571c" />
+      <text x="310" y="72">+X</text><text x="186" y="20">+Z</text>
+      <text x="8" y="151">区間 {latest.segment} · ±{format(extent, 2)} 相対単位</text>
+    </svg>;
+  }
+  const { width, height } = run.calibration.geometry;
+  if (graph === 'residual' && !last.compensation) return <p className="hint">このフレームのジャイロ補償は利用できません。</p>;
+  const modelInliers = new Set(last.observation.inlierIds);
+  const lines = graph === 'residual'
+    ? (last.compensation?.tracks.map(({ id, predicted, to }) => ({ id, start: predicted, to })) ?? [])
+    : correspondences(last.observation.tracks, run.calibration).map(({ id, pixel1, pixel2 }) => ({ id, start: pixel1, to: pixel2 }));
+  return <svg className="flow-graphic" viewBox={`0 0 ${width} ${height}`} role="img"
+    aria-label={graph === 'residual' ? 'ジャイロ回転補償後の残差' : '回転補償前のオプティカルフロー'}>
+    {lines.map(({ id, start, to }) => <g key={id} stroke={modelInliers.has(id) ? '#146b5a' : '#a2663c'} strokeWidth="1.5">
+      <line x1={start[0]} y1={start[1]} x2={to[0]} y2={to[1]} />
+      <circle cx={to[0]} cy={to[1]} r="1.4" />
+    </g>)}
+  </svg>;
+}
+
+interface Props {
+  lab: Lab;
+  video: RefObject<HTMLVideoElement | null>;
+  calibration: Intrinsics | null;
+  enabled: boolean;
+}
+
+export default function FlowPanel({ lab, video, calibration, enabled }: Props) {
+  const [active, setActive] = useState<FlowRun | null>(null);
+  const [run, setRun] = useState<FlowRun | null>(null);
+  const [evaluated, setEvaluated] = useState<GyroAlignment | null>(null);
+  const [count, setCount] = useState(0);
+  const [message, setMessage] = useState('');
+  const [graph, setGraph] = useState<Graph>('flow');
+  const [setup, setSetup] = useState(false);
+  const session = lab.session;
+  const savedRun = run?.sessionId === session?.identity.sessionId ? run : null;
+  const alignment = evaluated && evaluated.sessionId === session?.identity.sessionId &&
+    evaluated.calibrationId === calibration?.id ? evaluated : null;
+  const latest = savedRun?.rows.at(-1);
+
+  useEffect(() => {
+    if (!active) return;
+    const current = video.current;
+    if (!current || !enabled || !session || !calibration || session.identity.sessionId !== active.sessionId) {
+      setActive(null);
+      return;
+    }
+    try {
+      const fit = active.alignment;
+      return trackFlow(current, session.identity.sessionT0Ms, calibration, active.calibration, active.id,
+        fit ? { offsetMs: fit.cameraToGyroOffsetMs, read: (previous, frame) => session.sensorMode === 'device' ?
+          gyroRotationFor(previous, frame, fit, new GyroTimeline(session.motion.rows.slice(-500))) : null } : null, (observation, rotation) => {
+          if (!active.rows.length) {
+            session.artifactSources.set(artifactPaths.visualOdometry, () => resultJson(active));
+            session.artifactSources.set(artifactPaths.features, () => featureCsv(active));
+            session.artifactSources.set(artifactPaths.opticalFlow, () => flowCsv(active));
+          }
+          const compensation = rotation ? compensatedTracks(observation.tracks, active.calibration, rotation, observation.direction !== null) : null;
+          active.rows.push({ observation, compensation });
+          setCount(active.rows.length);
+        }, (reason) => { setMessage(reason); setActive(null); });
+    } catch (cause) {
+      setMessage(cause instanceof Error ? cause.message : String(cause));
+      setActive(null);
+    }
+  }, [active, enabled, session, calibration, video]);
+
+  function begin(): void {
+    const current = video.current && frameGeometry(video.current);
+    if (!session || !calibration || !current || !sameGeometry(current, calibration.geometry)) {
+      setMessage('内部校正と同じカメラ・向き・解像度でプレビューを開始してください。');
+      return;
+    }
+    const next: FlowRun = { id: globalThis.crypto.randomUUID(), sessionId: session.identity.sessionId,
+      calibration: flowCalibration(calibration), alignment, rows: [] };
+    session.artifacts.set(artifactPaths.intrinsics, JSON.stringify(calibration));
+    setMessage('');
+    setCount(0);
+    setRun(next);
+    setActive(next);
+  }
+
+  function evaluate(): void {
+    if (!savedRun || !session || !calibration || session.sensorMode !== 'device') {
+      setMessage('端末センサーを計測しながら、静止したシーンで回転を記録してください。');
+      return;
+    }
+    if (savedRun.calibration.id !== calibration.id) {
+      setMessage('現在の内部校正で画像とジャイロを記録してください。');
+      return;
+    }
+    if (savedRun.alignment) {
+      setMessage('再評価する場合は補償を解除してから、画像推定で回転を記録してください。');
+      return;
+    }
+    if (savedRun.rows.at(-1)?.observation.frame.clock === 'video-poll') {
+      setMessage('フレーム通知APIを利用できないため、時刻差と軸を評価できません。');
+      return;
+    }
+    setMessage('');
+    try {
+      const pairs: RotationPair[] = savedRun.rows.flatMap(({ observation: row }) =>
+        row.previous?.clock === 'frame-callback' && row.frame.clock === 'frame-callback' && row.visualRotation ?
+          [{ fromTMs: row.previous.tMs, toTMs: row.frame.tMs, camera2FromCamera1: row.visualRotation }] : []);
+      const result = evaluateAlignment(pairs, new GyroTimeline(session.motion.rows), calibration.id, session.identity.sessionId);
+      session.artifacts.set(artifactPaths.frameAlignment, JSON.stringify({ ...result, evaluationRunId: savedRun.id }, null, 2));
+      setEvaluated(result);
+    } catch (cause) {
+      setEvaluated(null);
+      setMessage(cause instanceof Error ? cause.message : String(cause));
+    }
+  }
+
+  const direction = latest?.observation.direction;
+  const gyroDirection = latest?.compensation?.direction;
+  return <div className="flow-panel">
+    <div className="vision-buttons">
+      <button type="button" className={active ? 'stop' : 'primary'} disabled={!active && (!enabled || !calibration)}
+        onClick={() => active ? setActive(null) : begin()}>{active ? '画像推定を停止' : '画像推定を開始'}</button>
+      <button type="button" onClick={() => setSetup(!setup)}>{setup ? '結果へ戻る' : '時刻・軸の評価'}</button>
+    </div>
+    {setup ? <div className="flow-alignment">
+      <p className="hint">端末センサーと画像推定を開始し、模様の多い静止したシーンに向け、位置を保って2軸以上で回します。速度を変えてから画像推定を停止し、評価します。</p>
+      <div className="vision-buttons">
+        <button type="button" disabled={!!active || !savedRun?.rows.length || session?.sensorMode !== 'device'} onClick={evaluate}>時刻差と軸を評価</button>
+        {alignment && <button type="button" onClick={() => {
+          setEvaluated(null);
+        }}>補償を解除</button>}
+      </div>
+      <p className="hint">{alignment ? `フレーム時刻への加算 ${alignment.cameraToGyroOffsetMs} ms · 候補範囲 ${alignment.plausibleOffsetMs.join('〜')} ms · 回転 RMS ${format(alignment.rmsDeg, 2)}° · ${alignment.pairCount} 区間。次回の画像推定から適用。` :
+        '未評価 · ジャイロ補償は無効。内部校正があれば画像のみで推定できます。'}</p>
+    </div> : <>
+      <div className="vision-buttons">
+        <select aria-label="画像推定の表示" value={graph} onChange={(event) => setGraph(event.currentTarget.value as Graph)}>
+          <option value="flow">補償前のフロー</option><option value="residual">補償後の残差</option><option value="path">相対軌跡 XZ</option>
+        </select>
+        <button type="button" disabled={!!active || !savedRun?.rows.length}
+          onClick={() => savedRun && downloadFile('monocular_vo.json', resultJson(savedRun), 'application/json')}>推定結果を保存</button>
+      </div>
+      {latest ? <div className="flow-readout">
+        <p className="hint" role="status">{labels[latest.observation.status]} · {count}/{maxFlowFrames} フレーム
+          {' · '}追跡 {latest.observation.tracks.length} / インライア {latest.observation.inlierIds.length}
+          {latest.observation.location?.source === 'pnp' && ` · PnP ${latest.observation.location.inliers} 点`}
+          {' · '}{format(latest.observation.processingMs, 1)} ms/処理</p>
+        <p className="hint">フロー {format(latest.compensation?.rawPx ?? latest.observation.flowPx, 2)} px
+          {' → '}残差 {format(latest.compensation?.residualPx, 2)} px
+          {' · '}再投影 {format(latest.observation.location?.reprojectionPx ?? latest.observation.reprojectionPx, 2)} px
+          {' · '}視差 {format(latest.observation.parallaxDeg, 2)}°</p>
+        <p className="hint">並進方向（前フレームのカメラ座標） {direction?.map((x) => format(x, 2)).join(' / ') ?? '—'}
+          {gyroDirection && ` · 補償後 ${gyroDirection.map((x) => format(x, 2)).join(' / ')}`}</p>
+      </div> : <p className="hint">{calibration ? 'ジャイロ補償を使う場合は時刻・軸を先に評価します。' : 'カメラの内部校正が必要です。'}</p>}
+      {savedRun && <FlowGraphic run={savedRun} graph={graph} />}
+      <p className="hint">単眼VOのスケールは不明です。相対軌跡の区間ごとに原点とスケールが異なります。</p>
+    </>}
+    {message && <p className="notice" role="status">{message}</p>}
+  </div>;
+}
