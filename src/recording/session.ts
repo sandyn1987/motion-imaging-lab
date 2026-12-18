@@ -11,7 +11,7 @@ import { SessionCaptures } from './media';
 export type StreamId = 'motion' | 'orientation' | 'camera';
 export type SensorId = Exclude<StreamId, 'camera'>;
 export const csvNames = { motion: 'motion.csv', orientation: 'orientation.csv', camera: 'camera_frames.csv' } as const;
-export const APP_VERSION = '0.6.0';
+export const APP_VERSION = '0.6.1';
 
 export interface Recordings {
   readonly motion: readonly Sample<MotionValue>[];

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import type { Capture } from '../recording/media';
 import { artifactPaths, captureFilename, maxOffsetMs } from '../storage/archive';
 import type { SessionArchive } from '../storage/archive';
@@ -103,14 +103,17 @@ interface Props {
   archive: SessionArchive;
   onCapture: (capture: Capture) => void;
   onSave: () => void;
+  fixed: boolean;
+  closeFixed: () => void;
 }
 
-export default function ReplayPanel({ archive, onCapture, onSave }: Props) {
+export default function ReplayPanel({ archive, onCapture, onSave, fixed, closeFixed }: Props) {
   const clips = archive.captures.filter(({ kind }) => kind === 'video');
   const images = archive.captures.filter(({ kind }) => kind === 'image');
   const [clipId, setClipId] = useState(clips[0]?.id ?? 0);
   const [imageId, setImageId] = useState(0);
   const [trajectoryId, setTrajectoryId] = useState(0);
+  const [dataPage, setDataPage] = useState('gyro');
   const [cursor, setCursor] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState(1);
@@ -194,76 +197,40 @@ export default function ReplayPanel({ archive, onCapture, onSave }: Props) {
   const end = start + 6000;
   const position = recordedPoseAt(waveRows.orientation, cursor);
   const gyro = waveRows.motion[afterTime(waveRows.motion, cursor) - 1];
-  const motionPoints = useMemo(() => waveRows.motion.slice(afterTime(waveRows.motion, start - 0.001), afterTime(waveRows.motion, end)), [waveRows, start, end]);
-  const orientationPoints = useMemo(() => waveRows.orientation.slice(afterTime(waveRows.orientation, start - 0.001), afterTime(waveRows.orientation, end)), [waveRows, start, end]);
+  const points = useMemo(() => {
+    const windowRows = <T extends { tMs: number },>(rows: readonly T[]) =>
+      rows.slice(afterTime(rows, start - 0.001), afterTime(rows, end));
+    const motion = windowRows(waveRows.motion);
+    return {
+      gyro: motion.map(({ value, ...row }) => ({ ...row, axes: value.gyroRadS })),
+      accel: motion.map(({ value, ...row }) => ({ ...row, axes: value.accel })),
+      angles: windowRows(waveRows.orientation).map(({ value, ...row }) => ({ ...row, axes: value.angles })),
+    };
+  }, [waveRows, start, end]);
   const wave = { start, end, cursorMs: cursor, enabled: [true, true, true] };
   const download = (capture: Capture) => downloadBlob(captureFilename(capture).split('/')[1], capture.blob);
-
-  return <section id="replay" className="panel replay-panel" aria-labelledby="replay-heading">
-    <div className="panel-heading"><h2 id="replay-heading">セッション再生</h2><button type="button" onClick={onSave}>セッションZIPを保存</button></div>
-    <div className="replay-controls">
-      <button className="primary" disabled={endMs <= 0} onClick={() => {
-        if (!playing && clock.current >= endMs) seek(0);
-        setPlaying(!playing);
-      }}>{playing ? '一時停止' : '再生'}</button>
-      <label>再生速度 <select aria-label="再生速度" value={speed} onChange={(event) => setSpeed(Number(event.currentTarget.value))}>
-        {speeds.map((value) => <option key={value} value={value}>{value}×</option>)}
-      </select></label>
-      <label className="seek">セッションの再生位置 {format(cursor / 1000, 3)} / {format(endMs / 1000, 3)} s
-        <input aria-label="セッションの再生位置" type="range" min={0} max={Math.max(1, endMs)} step="any" value={cursor}
-          disabled={endMs <= 0} onChange={(event) => seek(Number(event.currentTarget.value))} />
-      </label>
-    </div>
-    {selected && <section className="replay-video" aria-label="記録した動画">
-      <div className="replay-controls">
-        <label>動画 <select aria-label="動画" value={clipId} onChange={(event) => { setClipId(Number(event.currentTarget.value)); setError(''); }}>
-          {clips.map(({ id, source, extension }) => <option key={id} value={id}>{sourceLabels[source]} {id} · {extension.toUpperCase()}</option>)}
-        </select></label>
-        <button onClick={() => download(selected)}>動画ファイルを保存</button>
-        {selected.startMs === null ?
-          <button onClick={() => onCapture({ ...selected, startMs: cursor, endMs: null, clock: 'manual' })}>現在位置を映像の開始に設定</button> :
-          <button onClick={() => seek(selected.startMs! + selected.offsetMs)}>動画の開始位置へ</button>}
-        <label>映像開始の補正 (ms)<input type="number" value={selected.offsetMs} min={-maxOffsetMs} max={maxOffsetMs} step="any"
-          onChange={(event) => {
-            const value = event.currentTarget.valueAsNumber;
-            if (Number.isFinite(value)) onCapture({ ...selected, offsetMs: Math.max(-maxOffsetMs, Math.min(maxOffsetMs, value)) });
-          }} /></label>
-      </div>
-      <div className="video-shell">
-        <video key={clipId} ref={video} src={videoUrl ?? undefined} muted playsInline preload="metadata" aria-label="記録動画"
-          style={{ visibility: clipTime === null ? 'hidden' : undefined }}
-          onLoadedMetadata={(event) => {
-            const duration = event.currentTarget.duration;
-            setDurations((previous) => ({ ...previous, [clipId]: Number.isFinite(duration) ? duration : 0 }));
-          }}
-          onError={() => { if (videoUrl) setError('記録動画を読み込めません。このブラウザでの対応形式を確認してください。'); }} />
-        {clipTime === null && <div className="camera-empty">{selected.startMs === null ? '動画の開始時刻を指定してください' : '動画の区間外'}</div>}
-      </div>
-      <p className="hint">{selected.clock === 'recorder-start-event' ? '開始位置はブラウザの録画開始通知からの概算です。' :
-        selected.clock === 'manual' ? '開始位置は手動で設定されています。' : '元データの映像開始時刻は不明です。'}
-        {' '}補正をプラスにすると映像が後ろに移動します。露光時刻とエンコード済みフレームの厳密な対応は取得できません。</p>
-    </section>}
-    {error && <p className="notice error" role="alert">{error}</p>}
-    <div className="replay-grid">
-      {motion.length > 0 && <>
-        <Waveform props={{ ...wave, title: '角速度', unit: 'rad/s', labels: xyz, latest: gyro?.value.gyroRadS,
-          points: motionPoints.map(({ value, ...row }) => ({ ...row, axes: value.gyroRadS })) }} />
-        <Waveform props={{ ...wave, title: '加速度', unit: 'm/s²', labels: xyz, latest: gyro?.value.accel,
-          points: motionPoints.map(({ value, ...row }) => ({ ...row, axes: value.accel })) }} />
-      </>}
-      {orientation.length > 0 && <>
-        <Waveform props={{ ...wave, title: '端末姿勢', unit: '°', labels: angles, latest: position?.value.angles,
-          points: orientationPoints.map(({ value, ...row }) => ({ ...row, axes: value.angles })) }} />
-        <section className="replay-data"><h3>端末の3D姿勢</h3>
-          <Suspense fallback={<p>3D姿勢を準備中…</p>}><PoseCanvas q={position?.value.qWorldFromDevice ?? null} /></Suspense>
-        </section>
-      </>}
-      {track && <section className="replay-data"><h3>軌跡</h3>
+  const pages = [
+    { id: 'gyro', title: '角速度', available: motion.length > 0, content:
+      <Waveform props={{ ...wave, title: '角速度', unit: 'rad/s', labels: xyz, latest: gyro?.value.gyroRadS,
+        points: points.gyro }} /> },
+    { id: 'accel', title: '加速度', available: motion.length > 0, content:
+      <Waveform props={{ ...wave, title: '加速度', unit: 'm/s²', labels: xyz, latest: gyro?.value.accel,
+        points: points.accel }} /> },
+    { id: 'angles', title: '端末姿勢の波形', available: orientation.length > 0, content:
+      <Waveform props={{ ...wave, title: '端末姿勢', unit: '°', labels: angles, latest: position?.value.angles,
+        points: points.angles }} /> },
+    { id: 'pose', title: '端末の3D姿勢', available: orientation.length > 0, content:
+      <section className="replay-data replay-pose"><h3>端末の3D姿勢</h3>
+        <Suspense fallback={<p>3D姿勢を準備中…</p>}><PoseCanvas q={position?.value.qWorldFromDevice ?? null} /></Suspense>
+      </section> },
+    { id: 'trajectory', title: '軌跡', available: !!track, content: track &&
+      <section className="replay-data replay-track"><h3>軌跡</h3>
         <label>軌跡の種類 <select value={trajectoryId} onChange={(event) => setTrajectoryId(Number(event.currentTarget.value))}>
           {saved.map(({ label }, i) => <option key={label} value={i}>{label}</option>)}
         </select></label><Trajectory track={track} cursor={cursor} />
-      </section>}
-      {images.length > 0 && <section className="replay-data"><h3>静止画</h3>
+      </section> },
+    { id: 'still', title: '静止画', available: images.length > 0, content:
+      <section className="replay-data replay-still"><h3>静止画</h3>
         <label>保存した静止画 <select aria-label="保存した静止画" value={imageId} onChange={(event) => setImageId(Number(event.currentTarget.value))}>
           <option value={0}>選択してください</option>
           {images.map(({ id, source }) => <option key={id} value={id}>{sourceLabels[source]} {id}</option>)}
@@ -271,14 +238,81 @@ export default function ReplayPanel({ archive, onCapture, onSave }: Props) {
         {still && imageUrl && <>
           <img src={imageUrl} alt={`${sourceLabels[still.source]}で撮影した静止画`} />
           <div className="replay-controls">
-            <button onClick={() => download(still)}>画像ファイルを保存</button>
+            {!fixed && <button onClick={() => download(still)}>画像ファイルを保存</button>}
             {still.startMs !== null && <button onClick={() => seek(still.startMs!)}>撮影位置へ · {format(still.startMs / 1000, 3)} s</button>}
           </div>
         </>}
-      </section>}
+      </section> },
+  ].filter(({ available }) => available);
+  const pageIndex = Math.max(0, pages.findIndex(({ id }) => id === dataPage));
+  const visiblePages = fixed ? pages.slice(pageIndex, pageIndex + 1) : pages;
+
+  return <section id="replay" className="panel replay-panel" aria-labelledby="replay-heading">
+    <div className="panel-heading"><h2 id="replay-heading">セッション再生</h2>
+      {fixed ? <button type="button" onClick={closeFixed}>閉じる</button> :
+        <button type="button" onClick={onSave}>セッションZIPを保存</button>}
     </div>
-    {!archive.captures.length && !motion.length && !orientation.length && <p className="hint">再生できる映像やセンサー記録がありません。</p>}
-    {[...archive.artifacts].some(([name]) => name.includes('/')) && <details>
+    <div className="replay-controls replay-transport">
+      <button className="primary" disabled={endMs <= 0} onClick={() => {
+        if (!playing && clock.current >= endMs) seek(0);
+        setPlaying(!playing);
+      }}>{playing ? '一時停止' : '再生'}</button>
+      <label className="replay-speed"><span>再生速度 </span><select aria-label="再生速度" value={speed} onChange={(event) => setSpeed(Number(event.currentTarget.value))}>
+        {speeds.map((value) => <option key={value} value={value}>{value}×</option>)}
+      </select></label>
+      <label className="seek">再生位置 {format(cursor / 1000, 3)} / {format(endMs / 1000, 3)} s
+        <input aria-label="セッションの再生位置" type="range" min={0} max={Math.max(1, endMs)} step="any" value={cursor}
+          disabled={endMs <= 0} onChange={(event) => seek(Number(event.currentTarget.value))} />
+      </label>
+    </div>
+    <div className="replay-visuals">
+      {selected && <section className="replay-video" aria-label="記録した動画">
+        <div className="replay-controls replay-clip-controls">
+          <label><span>動画 </span><select aria-label="動画" value={clipId} onChange={(event) => { setClipId(Number(event.currentTarget.value)); setError(''); }}>
+            {clips.map(({ id, source, extension }) => <option key={id} value={id}>{sourceLabels[source]} {id} · {extension.toUpperCase()}</option>)}
+          </select></label>
+          {!fixed && <button onClick={() => download(selected)}>動画ファイルを保存</button>}
+          {selected.startMs === null ?
+            <button onClick={() => onCapture({ ...selected, startMs: cursor, endMs: null, clock: 'manual' })}>
+              {fixed ? 'ここを動画の開始に' : '現在位置を映像の開始に設定'}
+            </button> :
+            <button onClick={() => seek(selected.startMs! + selected.offsetMs)}>動画の開始位置へ</button>}
+          {!fixed && <label>映像開始の補正 (ms)<input type="number" value={selected.offsetMs} min={-maxOffsetMs} max={maxOffsetMs} step="any"
+            onChange={(event) => {
+              const value = event.currentTarget.valueAsNumber;
+              if (Number.isFinite(value)) onCapture({ ...selected, offsetMs: Math.max(-maxOffsetMs, Math.min(maxOffsetMs, value)) });
+            }} /></label>}
+        </div>
+        <div className="video-shell">
+          <video key={clipId} ref={video} src={videoUrl ?? undefined} muted playsInline preload="metadata" aria-label="記録動画"
+            style={{ visibility: clipTime === null ? 'hidden' : undefined }}
+            onLoadedMetadata={(event) => {
+              const duration = event.currentTarget.duration;
+              setDurations((previous) => ({ ...previous, [clipId]: Number.isFinite(duration) ? duration : 0 }));
+            }}
+            onError={() => { if (videoUrl) setError('記録動画を読み込めません。このブラウザでの対応形式を確認してください。'); }} />
+          {clipTime === null && <div className="camera-empty">{selected.startMs === null ? '動画の開始時刻を指定してください' : '動画の区間外'}</div>}
+        </div>
+        {error && <p className="notice error" role="alert">{error}</p>}
+        {!fixed && <p className="hint">{selected.clock === 'recorder-start-event' ? '開始位置はブラウザの録画開始通知からの概算です。' :
+          selected.clock === 'manual' ? '開始位置は手動で設定されています。' : '元データの映像開始時刻は不明です。'}
+          {' '}補正をプラスにすると映像が後ろに移動します。露光時刻とエンコード済みフレームの厳密な対応は取得できません。</p>}
+      </section>}
+      {pages.length > 0 && <div className="replay-data-view">
+        {fixed && pages.length > 1 && <nav className="monitor-pages replay-pages" aria-label="再生データの切り替え">
+          <button type="button" disabled={pageIndex === 0} onClick={() => setDataPage(pages[pageIndex - 1].id)}>前へ</button>
+          <select aria-label="表示するデータ" value={pages[pageIndex].id} onChange={(event) => setDataPage(event.currentTarget.value)}>
+            {pages.map(({ id, title }) => <option key={id} value={id}>{title}</option>)}
+          </select>
+          <button type="button" disabled={pageIndex === pages.length - 1} onClick={() => setDataPage(pages[pageIndex + 1].id)}>次へ</button>
+        </nav>}
+        <div className="replay-grid">
+          {visiblePages.map(({ id, content }) => <Fragment key={id}>{content}</Fragment>)}
+        </div>
+      </div>}
+      {!selected && !pages.length && <p className="hint">再生できる映像やセンサー記録がありません。</p>}
+    </div>
+    {!fixed && [...archive.artifacts].some(([name]) => name.includes('/')) && <details>
       <summary>校正・推定・設定・フレーム情報の保存</summary>
       <div className="file-list">{[...archive.artifacts].filter(([name]) => name.includes('/')).map(([name, content]) =>
         <button type="button" key={name} onClick={() => downloadFile(name.split('/').at(-1)!, content,

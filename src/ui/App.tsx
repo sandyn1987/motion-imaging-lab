@@ -47,10 +47,10 @@ export default function App() {
   const [monitor, setMonitor] = useState<MonitorDestination | null>(null);
   const [monitorContainer, setMonitorContainer] = useState<HTMLDivElement | null>(null);
   const monitorDialog = useRef<HTMLDialogElement>(null);
-  const studioDialog = useRef<HTMLDialogElement>(null);
-  const studioOpener = useRef<HTMLButtonElement>(null);
-  const [studioFixed, setStudioFixed] = useState(false);
-  const [studioInlineHeight, setStudioInlineHeight] = useState(0);
+  const workspaceDialog = useRef<HTMLDialogElement>(null);
+  const workspaceOpener = useRef<HTMLButtonElement>(null);
+  const [fixedWorkspace, setFixedWorkspace] = useState<'studio' | 'replay' | null>(null);
+  const [workspaceInlineHeight, setWorkspaceInlineHeight] = useState(0);
 
   useEffect(() => {
     const unsubscribe = lab.subscribe(() => update((n) => n + 1));
@@ -130,28 +130,28 @@ export default function App() {
     setMonitor({ section, page });
   };
 
-  function openStudioFixed(): void {
-    const dialog = studioDialog.current;
-    if (!dialog || studioFixed) return;
+  function openWorkspaceFixed(workspace: 'studio' | 'replay'): void {
+    const dialog = workspaceDialog.current;
+    if (!dialog || fixedWorkspace) return;
     const height = dialog.offsetHeight;
-    // Move the existing workspace into the top layer, including its canvas and tracking video.
+    // Keep the current media elements and playback state when entering the top layer.
     dialog.close();
     try {
       dialog.showModal();
-      setStudioInlineHeight(height);
-      setStudioFixed(true);
+      setWorkspaceInlineHeight(height);
+      setFixedWorkspace(workspace);
     } catch {
       dialog.show();
     }
   }
 
-  function closeStudioFixed(): void {
-    const dialog = studioDialog.current;
+  function closeWorkspaceFixed(): void {
+    const dialog = workspaceDialog.current;
     if (dialog?.open) dialog.close();
     if (dialog && !dialog.open) dialog.show();
-    setStudioInlineHeight(0);
-    setStudioFixed(false);
-    requestAnimationFrame(() => studioOpener.current?.focus({ preventScroll: true }));
+    setWorkspaceInlineHeight(0);
+    setFixedWorkspace(null);
+    requestAnimationFrame(() => workspaceOpener.current?.focus({ preventScroll: true }));
   }
 
   const captureButton = !input && <button className={lab.sensorsActive ? 'stop' : 'primary'}
@@ -242,7 +242,9 @@ export default function App() {
           <div className="workspace-actions">
             <span className={`status ${active ? 'status-live' : ''}`} role="status"><i aria-hidden="true" />{captureLabel}</span>
             {canMonitor && tab !== 'studio' && tab !== 'replay' && <button type="button" className="wave-monitor-button" onClick={() => openMonitor(tab === 'processing' ? 'processing' : 'measure')}>固定表示</button>}
-            {canMonitor && tab === 'studio' && <button ref={studioOpener} type="button" className="wave-monitor-button" onClick={openStudioFixed}>固定表示</button>}
+            {canMonitor && (tab === 'studio' || tab === 'replay' && replay && !active) &&
+              <button ref={workspaceOpener} type="button" className="wave-monitor-button" onClick={() =>
+                openWorkspaceFixed(tab === 'studio' ? 'studio' : 'replay')}>固定表示</button>}
           </div>
         </div>
         <section className="panel controls" aria-label="計測の操作">
@@ -285,21 +287,21 @@ export default function App() {
               if (key === 'replay' && !input && session) setLiveReplay(sessionArchive(session));
             }}>{tabs[key]}</button>)}
         </nav>
-        {studioInlineHeight > 0 && <div style={{ height: studioInlineHeight }} aria-hidden="true" />}
-        <dialog ref={studioDialog} open className={`workspace-display${studioShowsCamera ? ' studio-with-tracking' : ''}`}
-          role={studioFixed ? undefined : 'presentation'} aria-label={studioFixed ? '模擬撮影の固定表示' : undefined}
+        {workspaceInlineHeight > 0 && <div style={{ height: workspaceInlineHeight }} aria-hidden="true" />}
+        <dialog ref={workspaceDialog} open className={`workspace-display${studioShowsCamera ? ' studio-with-tracking' : ''}${fixedWorkspace === 'replay' ? ' replay-fixed' : ''}`}
+          role={fixedWorkspace ? undefined : 'presentation'} aria-label={fixedWorkspace ? `${tabs[fixedWorkspace]}の固定表示` : undefined}
           onKeyDown={(event) => {
-            if (!studioFixed || event.key !== 'Escape' || event.currentTarget.querySelector('dialog:modal')) return;
+            if (!fixedWorkspace || event.key !== 'Escape' || event.currentTarget.querySelector('dialog:modal')) return;
             event.preventDefault();
-            closeStudioFixed();
+            closeWorkspaceFixed();
           }}
           onCancel={(event) => {
             if (event.target !== event.currentTarget) return;
             event.preventDefault();
-            closeStudioFixed();
+            closeWorkspaceFixed();
           }}
           onClose={(event) => {
-            if (event.target === event.currentTarget && !event.currentTarget.open) closeStudioFixed();
+            if (event.target === event.currentTarget && !event.currentTarget.open) closeWorkspaceFixed();
           }}>
           <div className="workspace-region" hidden={tab === 'translation' || tab === 'replay' || tab === 'studio' && !studioShowsCamera}>
             <div className={tab === 'processing' ? 'workspace processing-active' : 'workspace'}>
@@ -337,17 +339,21 @@ export default function App() {
               recordings={recordings} marker={currentMarker ?? loadedMarker} active={active} sessionId={analysisSession} inputKind={sourceKind}
               onArtifact={storeArtifact} />
           </Suspense></div>}
-          {tab === 'replay' && replay && !active && <Suspense fallback={<p className="hint">再生画面を準備中…</p>}>
+          {tab === 'replay' && replay && !active && <Suspense fallback={<div>
+            <p className="hint">再生画面を準備中…</p>
+            {fixedWorkspace === 'replay' && <button type="button" onClick={closeWorkspaceFixed}>閉じる</button>}
+          </div>}>
             <ReplayPanel key={input ? `import-${inputRevision}` : analysisSession ?? 'live'} archive={replay}
-              onCapture={adjustCapture} onSave={() => void download('archive')} />
+              onCapture={adjustCapture} onSave={() => void download('archive')}
+              fixed={fixedWorkspace === 'replay'} closeFixed={closeWorkspaceFixed} />
           </Suspense>}
           {showStudio && <div id="studio" hidden={tab !== 'studio'}><Suspense fallback={<div>
             <p className="hint">模擬撮影を準備中…</p>
-            {studioFixed && <button type="button" onClick={closeStudioFixed}>閉じる</button>}
+            {fixedWorkspace === 'studio' && <button type="button" onClick={closeWorkspaceFixed}>閉じる</button>}
           </div>}>
             <StudioPanel visible={tab === 'studio'} lab={lab} imported={!!input} importing={importing}
               markerRun={currentMarker} markerActive={markerActive} onEstimator={setStudioEstimator}
-              fixed={studioFixed} closeFixed={closeStudioFixed} captureButton={captureButton} />
+              fixed={fixedWorkspace === 'studio'} closeFixed={closeWorkspaceFixed} captureButton={captureButton} />
           </Suspense></div>}
         </dialog>
         {canMonitor && <FixedMonitor dialogRef={monitorDialog} slotRef={setMonitorContainer} section={monitor?.section}

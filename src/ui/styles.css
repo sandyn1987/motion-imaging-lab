@@ -253,6 +253,65 @@ th:first-child { text-align: left; }
 .replay-data img { display: block; max-width: 100%; max-height: 260px; object-fit: contain; margin-top: 8px; }
 .replay-trajectory { width: 100%; max-height: 230px; display: block; }
 .replay-panel details { margin-top: 16px; }
+.workspace-display:modal.replay-fixed { grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
+.replay-fixed .replay-panel {
+  display: grid; grid-template-rows: auto auto minmax(0, 1fr); gap: 6px;
+  min-width: 0; min-height: 0; padding: 4px; border: 0; background: transparent;
+}
+.replay-fixed .panel-heading, .replay-fixed .replay-controls, .replay-fixed .replay-pages { margin: 0; }
+.replay-fixed button, .replay-fixed select { min-height: 40px; }
+.replay-fixed button { padding: 4px 8px; font-size: 13px; white-space: nowrap; }
+.replay-fixed .replay-transport {
+  display: grid; grid-template: "play seek speed" auto / auto minmax(0, 1fr) auto; gap: 8px;
+}
+.replay-fixed .replay-transport button { grid-area: play; min-width: 68px; }
+.replay-fixed .replay-speed { grid-area: speed; }
+.replay-fixed .replay-speed select { padding-inline: 6px 4px; }
+.replay-fixed .replay-speed span, .replay-fixed .replay-clip-controls span { display: none; }
+.replay-fixed .replay-transport .seek {
+  grid-area: seek; display: grid; grid-template-rows: auto 27px;
+  gap: 0; min-width: 0; font-variant-numeric: tabular-nums;
+}
+.replay-fixed .seek input { height: 100%; width: 100%; min-width: 0; margin: 0; }
+.replay-fixed .replay-visuals {
+  display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  gap: 8px; min-height: 0;
+}
+.replay-fixed .replay-visuals:has(.replay-video):has(.replay-data-view) {
+  grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+}
+.replay-fixed .replay-video, .replay-fixed .replay-data-view {
+  display: flex; flex-direction: column; gap: 6px;
+  min-width: 0; min-height: 0; margin: 0; max-width: none;
+}
+.replay-fixed .replay-clip-controls {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px;
+}
+.replay-fixed .replay-clip-controls select, .replay-fixed .replay-data select { width: 100%; padding-inline: 8px 6px; }
+.replay-fixed .video-shell { flex: 1; min-height: 0; aspect-ratio: auto; }
+.replay-fixed .replay-video .notice { margin: 0; padding: 4px 8px; font-size: 12px; }
+.replay-fixed .replay-grid { flex: 1; min-height: 0; grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
+.replay-fixed .wave-card, .replay-fixed .replay-data {
+  display: grid; grid-template-rows: auto minmax(0, 1fr) auto;
+  min-height: 0; padding: 6px 8px;
+}
+.replay-fixed .wave-card canvas, .replay-fixed .pose-canvas, .replay-fixed .replay-trajectory {
+  width: 100%; height: 100%; min-height: 0; max-height: none; margin: 0;
+}
+.replay-fixed .latest { min-height: 0; padding-top: 3px; gap: 3px 9px; }
+.replay-fixed .replay-data h3 { margin-bottom: 4px; }
+.replay-fixed .replay-track h3, .replay-fixed .replay-still h3 { display: none; }
+.replay-fixed .replay-track label, .replay-fixed .replay-still label {
+  display: flex; align-items: center; gap: 6px; font-size: 13px; white-space: nowrap;
+}
+.replay-fixed .replay-track select, .replay-fixed .replay-still select { flex: 1; min-width: 0; }
+.replay-fixed .replay-track .hint { margin: 0; }
+.replay-fixed .replay-still img { width: 100%; height: 100%; max-height: none; min-height: 0; margin: 0; }
+@media (orientation: landscape) and (min-width: 520px) {
+  .replay-fixed .replay-visuals:has(.replay-video):has(.replay-data-view) {
+    grid-template: minmax(0, 1fr) / minmax(0, 1fr) minmax(0, 1fr);
+  }
+}
 .vision-fields { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: end; margin-top: 10px; }
 .vision-fields label, .reference-input, .file-input { display: grid; gap: 4px; font-size: 12px; min-width: 0; }
 .vision-fields input, .vision-fields select, .reference-input textarea { max-width: 100%; min-width: 0; border: 1px solid var(--line); border-radius: 5px; padding: 7px; font: inherit; }
@@ -307,7 +366,7 @@ th:first-child { text-align: left; }
 }
 .workspace-display::backdrop { background: #142825a6; }
 .workspace-display:modal.studio-with-tracking { grid-template: "camera" auto "studio" minmax(0, 1fr) / minmax(0, 1fr); }
-.workspace-display:modal #studio { grid-area: studio; min-width: 0; min-height: 0; display: grid; }
+.workspace-display:modal #studio:not([hidden]) { grid-area: studio; min-width: 0; min-height: 0; display: grid; }
 .workspace-display:modal .studio-panel {
   display: grid; grid-template-rows: auto auto minmax(0, 1fr);
   gap: 6px; min-height: 0; padding: 6px; border: 0; background: transparent;
