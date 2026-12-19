@@ -199,6 +199,41 @@ describe('Ver.0.7 対応点・回転補償・単眼VO', () => {
     expect((await tracker.update(frame(3, 1800), image(12))).status).toBe('frame-gap');
   });
 
+  it('1フレームごとの回転が0.8度未満でも同じ点を追跡して評価の回転区間にできる', async () => {
+    const tracker = new FlowTracker(k, 'alignment');
+    const pixels = Array.from({ length: 60 }, (_, i) => {
+      const j = Math.floor(i / 10);
+      return [(45 + (i % 10) * 56 + (j % 3) * 7 - k.cx) / k.fx, (45 + j * 66 - k.cy) / k.fy, 1] as const;
+    });
+    const image = (angle: number) => {
+      const data = new Uint8ClampedArray(640 * 480 * 4).fill(255);
+      for (const point of pixels) {
+        const [x, y] = project(apply(turn([0, 1, 0], angle * Math.PI / 180), point), k)!.map(Math.round);
+        for (let dy = -4; dy <= 4; dy++) for (let dx = -4; dx <= 4; dx++) {
+          const index = ((y + dy) * 640 + x + dx) * 4;
+          data.fill(0, index, index + 3);
+        }
+      }
+      return { data, width: 640, height: 480 } as ImageData;
+    };
+    const frames = [];
+    for (let seq = 1; seq <= 8; seq++) {
+      frames.push(await tracker.update({ seq, tMs: seq * 100, mediaTimeS: seq / 10, presentedFrames: seq,
+        clock: 'frame-callback' }, image((seq - 1) * 0.28)));
+    }
+    expect(frames[1].visualRotation).toBeNull();
+    expect(frames[1].alignmentImage?.rotationDeg).toBeLessThan(0.8);
+    const accepted = frames.filter(({ visualRotation }) => visualRotation);
+    expect(accepted.length).toBeGreaterThanOrEqual(2);
+    expect(accepted[0].previous?.seq).toBe(1);
+    expect(accepted[0].alignmentImage?.spanMs).toBeGreaterThan(100);
+    expect(accepted[1].previous?.seq).toBe(accepted[0].frame.seq);
+    expect(frames.every(({ location }) => location === null)).toBe(true);
+    const interrupted = await tracker.update({ seq: 9, tMs: 1400, mediaTimeS: 1.4, presentedFrames: 9,
+      clock: 'frame-callback' }, image(4));
+    expect(interrupted).toMatchObject({ previous: null, visualRotation: null, status: 'frame-gap' });
+  });
+
   it('奥行きの異なる合成画像から共通3D点を追跡し、PnPで異なる変位幅を保つ', async () => {
     const tracker = new FlowTracker(k);
     const randomDepth = random(821);

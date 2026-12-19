@@ -114,6 +114,7 @@ export interface TwoViewResult {
   reprojectionPx: number | null;
   rotationSupport: number | null;
   homographySupport: number | null;
+  rotationDeg?: number;
 }
 
 export function estimateTwoView(rows: readonly Correspondence[], k: Intrinsics,
@@ -126,8 +127,9 @@ export function estimateTwoView(rows: readonly Correspondence[], k: Intrinsics,
   const rotation = rotationFit(rows, k, sample);
   out.rotationSupport = rotation.fraction;
   if (rotation.fraction >= 0.88 && occupiedCells(rotation.inliers.map((i) => rows[i].from), k.geometry) >= 5) {
-    const moving = Math.hypot(...rotationVector(rotation.rotation)) > Math.PI / 180 * 0.35;
-    return { ...out, status: moving ? 'rotation-only' : 'low-parallax',
+    const rotationDeg = Math.hypot(...rotationVector(rotation.rotation)) * 180 / Math.PI;
+    const moving = rotationDeg > 0.35;
+    return { ...out, status: moving ? 'rotation-only' : 'low-parallax', rotationDeg,
       inlierIds: rotation.inliers.map((i) => rows[i].id), rotationOnly: moving ? rotation.rotation : null };
   }
   if (options.rotationEvaluation) return { ...out, status: 'weak-consensus' };

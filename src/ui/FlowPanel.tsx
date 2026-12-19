@@ -86,6 +86,8 @@ export default function FlowPanel({ lab, video, calibration, enabled }: Props) {
   const alignment = evaluated && evaluated.sessionId === session?.identity.sessionId &&
     evaluated.calibrationId === calibration?.id ? evaluated : null;
   const latest = savedRun?.rows.at(-1);
+  const imageCheck = latest?.observation.alignmentImage;
+  const rotationSupport = latest?.observation.rotationSupport;
   const eligiblePairs = setup && savedRun ? eligibleRotationPairs(rotationPairs(savedRun)).length : 0;
   const evaluation = savedRun?.alignmentEvaluation;
 
@@ -183,7 +185,7 @@ export default function FlowPanel({ lab, video, calibration, enabled }: Props) {
       <button type="button" onClick={() => setSetup(!setup)}>{setup ? '結果へ戻る' : '時刻・軸の評価'}</button>
     </div>
     {setup ? <div className="flow-alignment">
-      <p className="hint">端末センサーの計測を先に開始します。評価用の回転を記録し、模様の多い静止したシーンに向けて左右・上下に回します。回す速さを変え、画像記録を止めてから評価します。</p>
+      <p className="hint">端末センサーの計測を先に開始します。評価用の回転を記録し、離れた静止物にカメラを向けて、位置を保ちつつ左右・上下に回します。</p>
       <div className="vision-buttons">
         <button type="button" disabled={!!active || !savedRun?.rows.length || session?.sensorMode !== 'device'} onClick={evaluate}>時刻差と軸を評価</button>
         {alignment && <button type="button" onClick={() => {
@@ -192,8 +194,15 @@ export default function FlowPanel({ lab, video, calibration, enabled }: Props) {
       </div>
       <p className="hint">{alignment ? `フレーム時刻への加算 ${alignment.cameraToGyroOffsetMs} ms · 候補範囲 ${alignment.plausibleOffsetMs.join('〜')} ms · 回転 RMS ${format(alignment.rmsDeg, 2)}° · ${alignment.pairCount} 区間。次回の画像推定から適用。` :
         '未評価 · ジャイロ補償は無効。内部校正があれば画像のみで推定できます。'}</p>
-      {savedRun && <p className="hint">画像の回転候補 {eligiblePairs} 区間（最低 {minAlignmentPairs}）
-        {evaluation && ` · ジャイロ対応 最大 ${evaluation.maxMatchedPairs} 区間 · 時刻差を比較可能 最大 ${evaluation.maxComparablePairs} 区間 · 有効なジャイロ ${evaluation.gyroSamples} 件`}</p>}
+      {savedRun && <p className="hint">画像 {savedRun.rows.length} 枚 · 回転候補 {eligiblePairs} 区間（最低 {minAlignmentPairs}）</p>}
+      {imageCheck && <p className="hint">直近 {Math.round(imageCheck.spanMs)} ms · 校正済み対応点 {imageCheck.calibratedTracks} 点
+        {' · '}回転モデル一致 {rotationSupport == null ? '—' : `${format(rotationSupport * 100, 0)}%`}
+        {' · '}画像回転 {format(imageCheck.rotationDeg, 2)}°</p>}
+      {evaluation && <p className="hint">有効なジャイロ {evaluation.gyroSamples} 件 · {evaluation.timingEvaluated ?
+        `ジャイロ対応 最大 ${evaluation.maxMatchedPairs} 区間 · 時刻差を比較可能 最大 ${evaluation.maxComparablePairs} 区間` :
+        '時刻差の比較は未実行'}</p>}
+      {savedRun?.rows.length && !active ? <button type="button" onClick={() =>
+        downloadFile('monocular_vo.json', resultJson(savedRun), 'application/json')}>診断JSONを保存</button> : null}
     </div> : <>
       <div className="vision-buttons">
         <select aria-label="画像推定の表示" value={graph} onChange={(event) => setGraph(event.currentTarget.value as Graph)}>

@@ -2,6 +2,7 @@ import { multiplyQuaternion } from '../core/samples';
 import type { MotionValue, Quat, Sample, TimeSource } from '../core/samples';
 import type { Vec3 } from '../estimation/inertial';
 import type { FlowFrame } from './flowTypes';
+import { maxAlignmentRotationDeg, minAlignmentRotationDeg } from './flowTypes';
 import type { Intrinsics } from './types';
 import { correspondences, occupiedCells, triangulate } from './twoView';
 import type { ImageTrack } from './twoView';
@@ -15,7 +16,6 @@ const searchRadiusMs = 200;
 const searchStepMs = 10;
 const comparisonRadiusMs = 40;
 export const minAlignmentPairs = 12;
-export const minAlignmentRotationDeg = 0.8;
 
 type GyroRow = { tMs: number; rate: Vec3 };
 type GyroSegment = { clock: TimeSource; rows: GyroRow[] };
@@ -130,6 +130,7 @@ export interface AlignmentDiagnostics {
   gyroSamples: number;
   maxMatchedPairs: number;
   maxComparablePairs: number;
+  timingEvaluated: boolean;
 }
 
 export class AlignmentError extends Error {
@@ -139,7 +140,7 @@ export class AlignmentError extends Error {
 export function eligibleRotationPairs(input: readonly RotationPair[]): RotationPair[] {
   return input.filter(({ camera2FromCamera1 }) => {
     const angle = Math.hypot(...rotationVector(camera2FromCamera1)) * degrees;
-    return angle >= minAlignmentRotationDeg && angle <= 35;
+    return angle >= minAlignmentRotationDeg && angle <= maxAlignmentRotationDeg;
   });
 }
 
@@ -165,7 +166,7 @@ function fitAtOffset(pairs: readonly RotationPair[], gyro: GyroTimeline, offset:
 export function evaluateAlignment(input: readonly RotationPair[], gyro: GyroTimeline, calibrationId: string, sessionId: string): GyroAlignment {
   const pairs = eligibleRotationPairs(input);
   const diagnostics: AlignmentDiagnostics = { visualPairs: input.length, angleEligiblePairs: pairs.length,
-    gyroSamples: gyro.usableSamples, maxMatchedPairs: 0, maxComparablePairs: 0 };
+    gyroSamples: gyro.usableSamples, maxMatchedPairs: 0, maxComparablePairs: 0, timingEvaluated: false };
   const fail = (message: string): never => { throw new AlignmentError(message, diagnostics); };
   if (pairs.length < minAlignmentPairs) {
     fail('画像で確認できた回転区間が不足しています。離れた位置にある模様を映し、端末の位置を保ってゆっくり回してください。');
@@ -177,6 +178,7 @@ export function evaluateAlignment(input: readonly RotationPair[], gyro: GyroTime
   const candidates: (ReturnType<typeof fitAtOffset> & {
     clock: TimeSource; pairs: RotationPair[]; comparison: readonly [number, number];
   })[] = [];
+  diagnostics.timingEvaluated = true;
   for (let offset = -searchRadiusMs; offset <= searchRadiusMs; offset += searchStepMs) {
     const matched = new Map<TimeSource, number>();
     const common = new Map<TimeSource, RotationPair[]>();

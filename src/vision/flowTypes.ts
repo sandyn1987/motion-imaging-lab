@@ -7,6 +7,9 @@ import type { Rotation } from './voMath';
 export const maxFlowFrames = 240;
 export const flowPeriodMs = 200;
 export const alignmentFlowPeriodMs = 100;
+export const maxAlignmentSpanMs = 480;
+export const minAlignmentRotationDeg = 0.8;
+export const maxAlignmentRotationDeg = 35;
 export const maxFlowGapMs = 950;
 export const flowMaxEdge = 640;
 export type FlowClock = 'frame-callback' | 'video-poll';
@@ -34,6 +37,11 @@ export interface FlowObservation {
   reprojectionPx: number | null;
   rotationSupport: number | null;
   homographySupport: number | null;
+  alignmentImage?: {
+    spanMs: number;
+    calibratedTracks: number;
+    rotationDeg: number | null;
+  };
   processingMs: number;
 }
 

@@ -1,6 +1,6 @@
 import type { Mat } from '@techstark/opencv-js';
 import type { Vec3 } from '../estimation/inertial';
-import { maxFlowGapMs } from './flowTypes';
+import { maxAlignmentRotationDeg, maxAlignmentSpanMs, maxFlowGapMs, minAlignmentRotationDeg } from './flowTypes';
 import type { FlowFrame, FlowObservation, FlowPurpose } from './flowTypes';
 import { MonocularMap } from './monocularMap';
 import type { MapSolver } from './monocularMap';
@@ -13,6 +13,7 @@ import { add, apply, distance, median, project, projectDistorted, scale, transpo
 import type { Point2, Rotation } from './voMath';
 
 type Feature = { id: number; pixel: Point2 };
+type FrameFeatures = { frame: FlowFrame; features: Feature[] };
 const featureLimit = 168;
 const border = (p: Point2, width: number, height: number) =>
   p[0] >= 7 && p[1] >= 7 && p[0] < width - 7 && p[1] < height - 7;
@@ -105,7 +106,8 @@ function mapSolver(cv: Cv, own: Own, k: Intrinsics): MapSolver {
 }
 
 export class FlowTracker {
-  private previous: { frame: FlowFrame; gray: Uint8Array; features: Feature[] } | null = null;
+  private previous: (FrameFeatures & { gray: Uint8Array }) | null = null;
+  private alignmentReference: FrameFeatures | null = null;
   private readonly map = new MonocularMap();
   private nextId = 1;
 
@@ -121,7 +123,8 @@ export class FlowTracker {
       if (k.geometry.width !== image.width || k.geometry.height !== image.height) throw new Error('画像サイズが内部校正と一致しません。');
       const gray = grayImage(cv, own, image);
       const previous = this.previous;
-      const gap = previous && (frame.tMs <= previous.frame.tMs || frame.tMs - previous.frame.tMs > maxFlowGapMs ||
+      const maxGap = this.purpose === 'alignment' ? maxAlignmentSpanMs : maxFlowGapMs;
+      const gap = previous && (frame.tMs <= previous.frame.tMs || frame.tMs - previous.frame.tMs > maxGap ||
         frame.mediaTimeS <= previous.frame.mediaTimeS || frame.clock !== previous.frame.clock ||
         (frame.presentedFrames !== null && previous.frame.presentedFrames !== null && frame.presentedFrames <= previous.frame.presentedFrames));
       const nextId = () => this.nextId++;
@@ -129,26 +132,45 @@ export class FlowTracker {
         this.map.break();
         const features = detect(cv, own, gray, [], nextId);
         this.previous = { frame, gray: new Uint8Array(gray.data), features };
+        this.alignmentReference = this.purpose === 'alignment' ? { frame, features } : null;
         return { frame, previous: null, status: gap ? 'frame-gap' : 'initializing', tracks: [], features: features.length,
           inlierIds: [], visualRotation: null, direction: null, location: null, flowPx: null, parallaxDeg: null,
           reprojectionPx: null, rotationSupport: null, homographySupport: null, processingMs: performance.now() - started };
       }
       const before = own(new cv.Mat(image.height, image.width, cv.CV_8UC1));
       before.data.set(previous.gray);
-      const tracks = opticalFlow(cv, own, before, gray, previous.features, k, rotationHint);
-      const features = detect(cv, own, gray, tracks.map(({ id, to }) => ({ id, pixel: to })), nextId);
+      const adjacentTracks = opticalFlow(cv, own, before, gray, previous.features, k, rotationHint);
+      const features = detect(cv, own, gray, adjacentTracks.map(({ id, to }) => ({ id, pixel: to })), nextId);
       this.previous = { frame, gray: new Uint8Array(gray.data), features };
-      const pairs = correspondences(tracks, k);
       const rotationEvaluation = this.purpose === 'alignment';
+      // Track short adjacent steps while measuring rotation across a longer interval.
+      const anchor = this.alignmentReference;
+      const reference = rotationEvaluation && anchor && frame.tMs - anchor.frame.tMs <= maxAlignmentSpanMs ? anchor : previous;
+      const referencePixels = reference === previous ? null : new Map(reference.features.map(({ id, pixel }) => [id, pixel]));
+      const tracks = referencePixels ? adjacentTracks.flatMap(({ id, to }) => {
+        const from = referencePixels.get(id);
+        return from ? [{ id, from, to }] : [];
+      }) : adjacentTracks;
+      const pairs = correspondences(tracks, k);
       const motion = estimateTwoView(pairs, k, () => homographySupport(cv, own, pairs), { rotationHint, rotationEvaluation });
+      const angle = motion.rotationDeg ?? 0;
+      const accepted = angle >= minAlignmentRotationDeg && angle <= maxAlignmentRotationDeg;
+      if (rotationEvaluation) {
+        // Use non-overlapping accepted intervals and reacquire if tracking becomes unreliable.
+        this.alignmentReference = accepted || angle > maxAlignmentRotationDeg ||
+          motion.status === 'few-tracks' || motion.status === 'weak-consensus' ? { frame, features } : reference;
+      }
       const location = rotationEvaluation ? null : this.map.observe(pairs, motion, k, mapSolver(cv, own, k));
       const direction = location?.directionFromPrevious ??
         (motion.pose && scale(apply(transpose(motion.pose.rotation), motion.pose.translation), -1));
-      return { frame, previous: previous.frame, status: location ? 'ok' : motion.status === 'ok' ? 'map-lost' : motion.status,
-        tracks, features: features.length, inlierIds: motion.inlierIds, visualRotation: motion.rotationOnly, direction, location,
+      return { frame, previous: reference.frame, status: location ? 'ok' : motion.status === 'ok' ? 'map-lost' : motion.status,
+        tracks, features: features.length, inlierIds: motion.inlierIds,
+        visualRotation: !rotationEvaluation || accepted ? motion.rotationOnly : null, direction, location,
         flowPx: median(pairs.map(({ pixel1, pixel2 }) => distance(pixel1, pixel2))),
         parallaxDeg: motion.parallaxDeg, reprojectionPx: motion.reprojectionPx, rotationSupport: motion.rotationSupport,
-        homographySupport: motion.homographySupport, processingMs: performance.now() - started };
+        homographySupport: motion.homographySupport, processingMs: performance.now() - started,
+        alignmentImage: rotationEvaluation ? { spanMs: frame.tMs - reference.frame.tMs, calibratedTracks: pairs.length,
+          rotationDeg: motion.rotationDeg ?? null } : undefined };
     });
   }
 }
