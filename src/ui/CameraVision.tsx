@@ -17,6 +17,7 @@ interface Props {
   playing: boolean;
   acquire: boolean;
   flowVisible: boolean;
+  flowResultHost: HTMLDivElement | null;
   onRun: (run: MarkerRun) => void;
   onTracking: (active: boolean) => void;
   onCalibration: (identity: SessionIdentity | undefined, calibration: Intrinsics) => void;
@@ -27,7 +28,7 @@ const poseLabels: Record<MarkerRow['status'], string> = {
   ambiguous: '姿勢の候補を区別できません', 'poor-fit': '再投影誤差が大きすぎます', 'invalid-pose': '有効な姿勢なし',
 };
 
-export default function CameraVision({ lab, video, identity, playing, acquire, flowVisible, onRun, onTracking, onCalibration }: Props) {
+export default function CameraVision({ lab, video, identity, playing, acquire, flowVisible, flowResultHost, onRun, onTracking, onCalibration }: Props) {
   const backend = useRef<VisionWorker | null>(null);
   const canvas = useRef<HTMLCanvasElement | null>(null);
   const calibrationFile = useRef<HTMLInputElement>(null);
@@ -242,6 +243,7 @@ export default function CameraVision({ lab, video, identity, playing, acquire, f
     {setup && mode === 'calibration' && calibration && <p className="hint">{calibration.geometry.width}×{calibration.geometry.height} px · RMS {format(calibration.rmsPx, 3)} px
       {calibration.geometry.cameraId === null && ' · カメラID取得不可'}{calibration.geometry.zoom === null && ' · ズーム値取得不可'}</p>}
     {showFlow && <div hidden={mode !== 'flow'}><FlowPanel lab={lab} video={video} calibration={calibration}
+      resultHost={mode === 'flow' && flowVisible ? flowResultHost : null}
       enabled={mode === 'flow' && flowVisible && playing && acquire && !!identity} /></div>}
     {busy && <p className="hint" role="status">画像処理中…</p>}
     {error && <p className="notice error" role="alert">{error}</p>}

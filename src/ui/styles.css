@@ -188,14 +188,57 @@ th:first-child { text-align: left; }
 .vision-controls .notice { margin: 6px 0 0; }
 .flow-panel { min-width: 0; }
 .flow-panel select { min-width: 0; max-width: 100%; padding-inline: 8px; font-size: 13px; }
+.flow-readout-detail summary { width: fit-content; padding: 5px 0; color: var(--accent); font-size: 12px; cursor: pointer; }
 .flow-graphic { display: block; width: 100%; height: clamp(68px, 15dvh, 145px); margin-top: 4px; background: #edf5f2; border-radius: 6px; }
+.flow-graphic line { vector-effect: non-scaling-stroke; stroke-width: 1px; }
 .flow-graphic text { font-size: 11px; fill: var(--muted); }
+.flow-result-slot:empty, .camera-preview-label, .flow-layout-select, .camera-action-short { display: none; }
+.flow-result-slot { min-width: 0; min-height: 0; }
+.flow-comparison-result {
+  margin: 0; display: grid; grid-template-rows: auto minmax(0, 1fr);
+  min-width: 0; min-height: 0; overflow: hidden; border: 1px solid var(--line);
+  border-radius: 8px; background: #edf5f2;
+}
+.flow-comparison-result figcaption {
+  padding: 5px 8px; background: #fafcfb; border-bottom: 1px solid var(--line);
+  font-size: 12px; font-weight: 650;
+}
+.flow-comparison-result > .hint { align-self: center; text-align: center; padding: 6px; margin: 0; }
+.camera-workspace:modal:has(> .flow-result-slot:not(:empty)) {
+  --flow-camera-width: 1fr;
+  --flow-result-width: 1fr;
+  grid-template: "heading heading" auto "video result" minmax(0, 1fr) "tools tools" auto "actions actions" auto /
+    minmax(0, var(--flow-camera-width)) minmax(0, var(--flow-result-width));
+}
+.camera-workspace:modal:has(.flow-comparison-result[data-layout="camera"]) { --flow-camera-width: 2fr; }
+.camera-workspace:modal:has(.flow-comparison-result[data-layout="result"]) { --flow-result-width: 2fr; }
+.camera-workspace:modal:has(> .flow-result-slot:not(:empty)) > .flow-result-slot { display: grid; grid-area: result; }
+.camera-workspace:modal:has(> .flow-result-slot:not(:empty)) .flow-layout-select { display: inline-block; }
+.camera-workspace:modal:has(> .flow-result-slot:not(:empty)) .camera-preview-label {
+  display: block; position: absolute; z-index: 1; top: 4px; left: 4px; padding: 2px 5px;
+  border-radius: 3px; background: #192d2ad9; color: #fff; font-size: 11px; pointer-events: none;
+}
+.camera-workspace:modal .flow-comparison-result > .flow-graphic { height: 100%; min-height: 0; margin: 0; }
+@media (orientation: portrait) and (max-width: 560px) {
+  .camera-workspace:modal:has(> .flow-result-slot:not(:empty)) { height: calc(100dvh - 16px); }
+  .camera-workspace:modal:has(> .flow-result-slot:not(:empty)) .camera-action-full { display: none; }
+  .camera-workspace:modal:has(> .flow-result-slot:not(:empty)) .camera-action-short { display: inline; }
+}
+@media (orientation: portrait) and (max-width: 360px) {
+  .camera-workspace:modal:has(> .flow-result-slot:not(:empty)) { gap: 6px; padding: 7px; }
+  .camera-workspace:modal:has(> .flow-result-slot:not(:empty)) .flow-panel button,
+  .camera-workspace:modal:has(> .flow-result-slot:not(:empty)) .camera-actions button { padding-inline: 6px; font-size: 12px; }
+}
 @media (orientation: landscape) and (min-width: 560px) {
   .camera-workspace:modal {
     grid-template: "heading heading" auto "video tools" minmax(0, 1fr) "actions actions" auto /
       minmax(0, 5fr) minmax(0, 4fr);
   }
   .camera-workspace:modal .camera-fixed-tools { overflow-y: auto; overscroll-behavior: contain; }
+  .camera-workspace:modal:has(> .flow-result-slot:not(:empty)) {
+    grid-template: "heading heading heading" auto "video result tools" minmax(0, 1fr) "actions actions actions" auto /
+      minmax(0, var(--flow-camera-width)) minmax(0, var(--flow-result-width)) minmax(225px, 34%);
+  }
 }
 .camera-details { display: grid; gap: 7px; font-size: 11px; padding-top: 11px; }
 .camera-details > div { display: flex; justify-content: space-between; gap: 8px; }

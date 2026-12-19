@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { RefObject } from 'react';
+import { createPortal } from 'react-dom';
 import type { Lab } from '../recording/lab';
 import { artifactPaths } from '../storage/archive';
 import { downloadFile } from '../storage/files';
@@ -23,7 +24,10 @@ const labels: Record<FlowObservation['status'], string> = {
   'rotation-only': '回転で説明可能・並進を保留', 'low-parallax': '視差不足', planar: '平面優勢・並進を保留',
   'pose-ambiguous': '相対姿勢が不定', 'map-lost': '相対軌跡の追跡喪失',
 };
-type Graph = 'flow' | 'residual' | 'path';
+const graphs = { flow: '補償前のフロー', residual: '補償後の残差', path: '相対軌跡 XZ' } as const;
+type Graph = keyof typeof graphs;
+const layouts = { equal: '均等に表示', camera: '映像を拡大', result: '結果を拡大' } as const;
+type Layout = keyof typeof layouts;
 
 function FlowGraphic({ run, graph }: { run: FlowRun; graph: Graph }) {
   const last = run.rows.at(-1);
@@ -70,16 +74,18 @@ interface Props {
   lab: Lab;
   video: RefObject<HTMLVideoElement | null>;
   calibration: Intrinsics | null;
+  resultHost: HTMLDivElement | null;
   enabled: boolean;
 }
 
-export default function FlowPanel({ lab, video, calibration, enabled }: Props) {
+export default function FlowPanel({ lab, video, calibration, resultHost, enabled }: Props) {
   const [active, setActive] = useState<FlowRun | null>(null);
   const [run, setRun] = useState<FlowRun | null>(null);
   const [evaluated, setEvaluated] = useState<GyroAlignment | null>(null);
   const [count, setCount] = useState(0);
   const [message, setMessage] = useState('');
   const [graph, setGraph] = useState<Graph>('flow');
+  const [layout, setLayout] = useState<Layout>('equal');
   const [setup, setSetup] = useState(false);
   const session = lab.session;
   const savedRun = run?.sessionId === session?.identity.sessionId ? run : null;
@@ -186,13 +192,24 @@ export default function FlowPanel({ lab, video, calibration, enabled }: Props) {
 
   const direction = latest?.observation.direction;
   const gyroDirection = latest?.compensation?.direction;
+  const graphic = savedRun ? <FlowGraphic run={savedRun} graph={graph} /> : <p className="hint">画像推定の結果待ち</p>;
+  const comparison = resultHost && !setup ? createPortal(
+    <figure className="flow-comparison-result" data-layout={layout}>
+      <figcaption>{graphs[graph]}</figcaption>
+      {graphic}
+    </figure>,
+    resultHost,
+  ) : null;
   return <div className="flow-panel">
+    {comparison}
     <div className="vision-buttons">
       <button type="button" className={active ? 'stop' : 'primary'} disabled={!active && (!enabled || !calibration)}
         onClick={() => active ? stop() : begin()}>{active ?
           (active.purpose === 'alignment' ? '評価用の記録を停止' : '画像推定を停止') :
           setup ? '評価用の回転を記録' : '画像推定を開始'}</button>
       <button type="button" onClick={() => setSetup(!setup)}>{setup ? '結果へ戻る' : '時刻・軸の評価'}</button>
+      {!setup && <button type="button" disabled={!!active || !savedRun?.rows.length}
+        onClick={() => savedRun && downloadFile('monocular_vo.json', resultJson(savedRun), 'application/json')}>推定結果を保存</button>}
     </div>
     {setup ? <div className="flow-alignment">
       <p className="hint">端末センサーの計測を先に開始します。評価用の回転を記録し、離れた静止物にカメラを向けて、位置を保ちつつ左右・上下に回します。</p>
@@ -215,27 +232,32 @@ export default function FlowPanel({ lab, video, calibration, enabled }: Props) {
       {savedRun && !active ? <button type="button" onClick={() =>
         downloadFile('monocular_vo.json', resultJson(savedRun), 'application/json')}>診断JSONを保存</button> : null}
     </div> : <>
-      <div className="vision-buttons">
+      <div className="vision-buttons flow-display-controls">
         <select aria-label="画像推定の表示" value={graph} onChange={(event) => setGraph(event.currentTarget.value as Graph)}>
-          <option value="flow">補償前のフロー</option><option value="residual">補償後の残差</option><option value="path">相対軌跡 XZ</option>
+          {Object.entries(graphs).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
         </select>
-        <button type="button" disabled={!!active || !savedRun?.rows.length}
-          onClick={() => savedRun && downloadFile('monocular_vo.json', resultJson(savedRun), 'application/json')}>推定結果を保存</button>
+        {resultHost && <select className="flow-layout-select" aria-label="映像と結果の表示幅" value={layout}
+          onChange={(event) => setLayout(event.currentTarget.value as Layout)}>
+          {Object.entries(layouts).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+        </select>}
       </div>
       {latest ? <div className="flow-readout">
-        <p className="hint" role="status">{labels[latest.observation.status]} · {count}/{maxFlowFrames} フレーム
-          {' · '}追跡 {latest.observation.tracks.length} / インライア {latest.observation.inlierIds.length}
-          {latest.observation.location?.source === 'pnp' && ` · PnP ${latest.observation.location.inliers} 点`}
-          {' · '}{format(latest.observation.processingMs, 1)} ms/処理</p>
+        <p className="hint" role="status">{labels[latest.observation.status]} · {count}/{maxFlowFrames} フレーム</p>
         <p className="hint">フロー {format(latest.compensation?.rawPx ?? latest.observation.flowPx, 2)} px
-          {' → '}残差 {format(latest.compensation?.residualPx, 2)} px
-          {' · '}再投影 {format(latest.observation.location?.reprojectionPx ?? latest.observation.reprojectionPx, 2)} px
-          {' · '}視差 {format(latest.observation.parallaxDeg, 2)}°</p>
-        <p className="hint">並進方向（前フレームのカメラ座標） {direction?.map((x) => format(x, 2)).join(' / ') ?? '—'}
-          {gyroDirection && ` · 補償後 ${gyroDirection.map((x) => format(x, 2)).join(' / ')}`}</p>
+          {' → '}残差 {format(latest.compensation?.residualPx, 2)} px</p>
+        <details className="flow-readout-detail">
+          <summary>追跡品質・並進方向</summary>
+          <p className="hint">追跡 {latest.observation.tracks.length} / インライア {latest.observation.inlierIds.length}
+            {latest.observation.location?.source === 'pnp' && ` · PnP ${latest.observation.location.inliers} 点`}
+            {' · '}{format(latest.observation.processingMs, 1)} ms/処理</p>
+          <p className="hint">再投影 {format(latest.observation.location?.reprojectionPx ?? latest.observation.reprojectionPx, 2)} px
+            {' · '}視差 {format(latest.observation.parallaxDeg, 2)}°</p>
+          <p className="hint">並進方向（前フレームのカメラ座標） {direction?.map((x) => format(x, 2)).join(' / ') ?? '—'}
+            {gyroDirection && ` · 補償後 ${gyroDirection.map((x) => format(x, 2)).join(' / ')}`}</p>
+        </details>
       </div> : <p className="hint">{calibration ? 'ジャイロ補償を使う場合は時刻・軸を先に評価します。' : 'カメラの内部校正が必要です。'}</p>}
-      {savedRun && <FlowGraphic run={savedRun} graph={graph} />}
-      <p className="hint">単眼VOのスケールは不明です。相対軌跡の区間ごとに原点とスケールが異なります。</p>
+      {savedRun && !comparison && graphic}
+      {graph === 'path' && <p className="hint">単眼VOのスケールは不明です。相対軌跡の区間ごとに原点とスケールが異なります。</p>}
     </>}
     {message && <p className="notice" role="status">{message}</p>}
   </div>;

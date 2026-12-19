@@ -39,6 +39,7 @@ export function CameraPanel({
   const opener = useRef<HTMLButtonElement>(null);
   const [visionOpen, setVisionOpen] = useState(false);
   const [showVision, setShowVision] = useState(false);
+  const [flowResultHost, setFlowResultHost] = useState<HTMLDivElement | null>(null);
   const [inlineHeight, setInlineHeight] = useState(0);
   const [shooting, setShooting] = useState(false);
   const [shotError, setShotError] = useState('');
@@ -53,6 +54,8 @@ export function CameraPanel({
   const realRecording = lab.video.source === 'real';
   const ready = !input && !importing && running && !camera.muted;
   const lastShot = !input && lab.session?.captures.items.filter(({ source, kind }) => source === 'real' && kind === 'image').at(-1);
+  const shotLabel = shooting ? '撮影中…' : '実カメラの静止画';
+  const videoLabel = realRecording ? (lab.video.stopping ? '動画を確定中…' : '実カメラの動画を停止') : '実カメラの動画を開始';
 
   async function takeShot(): Promise<void> {
     if (!ready || !video.current || shooting) return;
@@ -119,14 +122,17 @@ export function CameraPanel({
           <h3>カメラ固定表示</h3><button type="button" onClick={closeVision}>閉じる</button>
         </div>}
         <div className="video-shell">
+          <span className="camera-preview-label" aria-hidden="true">カメラ映像</span>
           <video ref={video} playsInline muted aria-label="カメラプレビュー" />
           {(!running || camera.muted) && <div className="camera-empty"><span className="camera-icon" aria-hidden="true" />
             <span>{running ? '映像が中断されました' : 'プレビュー停止中'}</span></div>}
         </div>
+        <div className="flow-result-slot" ref={setFlowResultHost} />
         {showVision && <div className="camera-fixed-tools" hidden={!visionOpen}>
           <Suspense fallback={<p className="hint">画像処理を準備中…</p>}>
             <CameraVision lab={lab} video={video} identity={input ? undefined : lab.session?.identity}
               playing={!input && running && !camera.muted} acquire={(visionOpen || keepTracking) && acquire} flowVisible={visionOpen}
+              flowResultHost={flowResultHost}
               onRun={onMarkerRun} onTracking={onMarkerTracking} onCalibration={(identity, calibration) => {
                 const session = lab.session;
                 if (session && session.identity === identity) session.artifacts.set(artifactPaths.intrinsics, JSON.stringify(calibration));
@@ -140,12 +146,14 @@ export function CameraPanel({
           }}>{lab.cameraActive ? 'カメラ停止' : 'カメラ開始'}</button>
           <button ref={opener} type="button" hidden={visionOpen} onClick={openVision}>内部校正・マーカー記録</button>
           {!compact && !input && <>
-            <button type="button" disabled={!ready || shooting || !!lab.video.source} onClick={() => void takeShot()}>
-              {shooting ? '撮影中…' : '実カメラの静止画'}
+            <button type="button" aria-label={shotLabel} disabled={!ready || shooting || !!lab.video.source} onClick={() => void takeShot()}>
+              <span className="camera-action-full">{shotLabel}</span>
+              <span className="camera-action-short">{shooting ? '撮影中…' : '静止画'}</span>
             </button>
-            <button type="button" className={realRecording ? 'stop' : undefined}
+            <button type="button" aria-label={videoLabel} className={realRecording ? 'stop' : undefined}
               disabled={realRecording ? lab.video.stopping : !ready || shooting || !!lab.video.source} onClick={toggleVideo}>
-              {realRecording ? (lab.video.stopping ? '動画を確定中…' : '実カメラの動画を停止') : '実カメラの動画を開始'}
+              <span className="camera-action-full">{videoLabel}</span>
+              <span className="camera-action-short">{realRecording ? (lab.video.stopping ? '確定中…' : '録画停止') : '録画開始'}</span>
             </button>
             {lastShot && <button type="button" onClick={() => downloadBlob(captureFilename(lastShot).split('/')[1], lastShot.blob)}>実写画像を保存</button>}
           </>}
