@@ -4,7 +4,7 @@ import type { OrientationValue, Quat, Sample } from '../core/samples';
 import { qThreeFromDevice } from '../visualization/pose';
 
 export type Vec3 = readonly [number, number, number];
-export type RotationMode = 'manual' | 'sensor';
+export type RotationMode = 'manual' | 'sensor' | 'vio';
 export interface MoveInput { right: number; forward: number; up: number }
 export interface OrientationObservation {
   readonly sessionId: string;
@@ -27,6 +27,7 @@ export class CameraController {
   private readonly sensor = new Quaternion();
   private readonly screen = new Quaternion();
   private observation: OrientationObservation | null = null;
+  private fusedReference: { origin: string; seq: number } | null = null;
   mode: RotationMode = 'manual';
 
   constructor(private readonly home: { positionM: Vec3; rotation: Quat }) {
@@ -39,6 +40,7 @@ export class CameraController {
     if (this.mode === mode) return;
     this.mode = mode;
     this.observation = null;
+    this.fusedReference = null;
   }
 
   resetPosition(): void { this.position.set(...this.home.positionM); }
@@ -48,6 +50,7 @@ export class CameraController {
     this.heading.copy(initialForward);
     this.updateHeading();
     this.observation = null;
+    this.fusedReference = null;
   }
 
   private updateHeading(): void {
@@ -80,6 +83,22 @@ export class CameraController {
     this.sensor.premultiply(this.baseFromSensor).normalize();
     if (this.rotation.equals(this.sensor)) return false;
     this.rotation.copy(this.sensor);
+    return true;
+  }
+
+  observeVio(next: { origin: string; seq: number; q: Quat } | null): boolean {
+    if (this.mode !== 'vio') return false;
+    if (!next || !next.q.every(Number.isFinite)) { this.fusedReference = null; return false; }
+    const previous = this.fusedReference;
+    if (previous?.origin === next.origin && previous.seq === next.seq) return false;
+    this.sensor.set(...qThreeFromDevice(next.q)).normalize();
+    this.fusedReference = { origin: next.origin, seq: next.seq };
+    if (previous?.origin !== next.origin) {
+      this.baseFromSensor.copy(this.sensor).invert().premultiply(this.rotation);
+      return false;
+    }
+    this.rotation.copy(this.sensor.premultiply(this.baseFromSensor).normalize());
+    this.updateHeading();
     return true;
   }
 

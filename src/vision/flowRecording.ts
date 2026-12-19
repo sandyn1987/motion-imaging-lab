@@ -1,4 +1,5 @@
 import { APP_VERSION } from '../recording/session';
+import type { LeverArm } from '../estimation/vio';
 import type { FlowCaptureDiagnostics, FlowObservation, FlowPurpose } from './flowTypes';
 import type { AlignmentDiagnostics, Compensation, GyroAlignment, RotationPair } from './gyroAlignment';
 import { correspondences } from './twoView';
@@ -10,9 +11,10 @@ export interface FlowRun {
   purpose: FlowPurpose;
   calibration: Intrinsics;
   alignment: GyroAlignment | null;
+  leverArm?: LeverArm;
   alignmentEvaluation?: AlignmentDiagnostics;
   capture: FlowCaptureDiagnostics;
-  rows: { observation: FlowObservation; compensation: Compensation | null }[];
+  rows: { observation: FlowObservation; compensation: Compensation | null; deliveryLagMs?: number }[];
 }
 
 export function rotationPairs(run: FlowRun): RotationPair[] {
@@ -24,7 +26,7 @@ export function rotationPairs(run: FlowRun): RotationPair[] {
 export function resultJson(run: FlowRun): string {
   return JSON.stringify({
     schemaVersion: 1, algorithmVersion: 1, appVersion: APP_VERSION, runId: run.id, sessionId: run.sessionId,
-    purpose: run.purpose, cameraCalibration: run.calibration, alignment: run.alignment,
+    purpose: run.purpose, cameraCalibration: run.calibration, alignment: run.alignment, leverArm: run.leverArm,
     alignmentEvaluation: run.alignmentEvaluation ?? null, scale: 'unknown',
     capture: run.capture,
     clock: 'session-relative ms; camera callback or poll time and separate video media clock; exposure time unknown',
@@ -32,9 +34,9 @@ export function resultJson(run: FlowRun): string {
     positionFrame: 'camera at first frame of each segment; bootstrap baseline 1 in arbitrary units; segments have independent origins and scales',
     algorithm: run.purpose === 'alignment' ? 'Shi-Tomasi, forward/backward pyramidal LK, rotation-only consensus' :
       'Shi-Tomasi, forward/backward pyramidal LK, normalized eight-point RANSAC, cheirality and reprojection, shared landmark PnP',
-    rows: run.rows.map(({ observation, compensation }) => {
+    rows: run.rows.map(({ observation, compensation, deliveryLagMs }) => {
       const { tracks, inlierIds, ...rest } = observation;
-      return { ...rest, tracked: tracks.length, inliers: inlierIds.length,
+      return { ...rest, deliveryLagMs, tracked: tracks.length, inliers: inlierIds.length,
         compensation: compensation && { rawPx: compensation.rawPx, residualPx: compensation.residualPx,
           direction: compensation.direction, directionInliers: compensation.directionInliers } };
     }),

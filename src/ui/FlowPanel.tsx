@@ -10,13 +10,16 @@ import { featureCsv, flowCsv, resultJson, rotationPairs } from '../vision/flowRe
 import type { FlowRun } from '../vision/flowRecording';
 import { flowCalibration, maxFlowFrames } from '../vision/flowTypes';
 import type { FlowObservation } from '../vision/flowTypes';
-import { AlignmentError, compensatedTracks, eligibleRotationPairs, evaluateAlignment, gyroRotationFor, GyroTimeline,
+import { alignmentHoldout, AlignmentError, compensatedTracks, eligibleRotationPairs, evaluateAlignment, gyroRotationFor, GyroTimeline,
   minAlignmentPairs } from '../vision/gyroAlignment';
 import type { GyroAlignment } from '../vision/gyroAlignment';
 import { sameGeometry } from '../vision/types';
 import type { Intrinsics } from '../vision/types';
 import { correspondences } from '../vision/twoView';
 import { format } from './Diagnostics';
+import { validLeverArm, VioRun, vioSettings } from '../estimation/vio';
+import { leverArmJson, readLeverArm, vioJson } from '../estimation/vioRecording';
+import { vioStatusLabels } from './vioLabels';
 
 const labels: Record<FlowObservation['status'], string> = {
   initializing: '特徴点の取得', 'frame-gap': 'フレーム不連続・再初期化', ok: '方向・相対位置を取得',
@@ -76,9 +79,10 @@ interface Props {
   calibration: Intrinsics | null;
   resultHost: HTMLDivElement | null;
   enabled: boolean;
+  keepVioTracking: boolean;
 }
 
-export default function FlowPanel({ lab, video, calibration, resultHost, enabled }: Props) {
+export default function FlowPanel({ lab, video, calibration, resultHost, enabled, keepVioTracking }: Props) {
   const [active, setActive] = useState<FlowRun | null>(null);
   const [run, setRun] = useState<FlowRun | null>(null);
   const [evaluated, setEvaluated] = useState<GyroAlignment | null>(null);
@@ -87,6 +91,10 @@ export default function FlowPanel({ lab, video, calibration, resultHost, enabled
   const [graph, setGraph] = useState<Graph>('flow');
   const [layout, setLayout] = useState<Layout>('equal');
   const [setup, setSetup] = useState(false);
+  const [liveVio, setLiveVio] = useState(false);
+  const [leverDraft, setLeverDraft] = useState(['', '', '', '']);
+  const [fusion, setFusion] = useState<{ id: string; run: VioRun } | null>(null);
+  const [holdout, setHoldout] = useState<ReturnType<typeof alignmentHoldout>>(null);
   const session = lab.session;
   const savedRun = run?.sessionId === session?.identity.sessionId ? run : null;
   const alignment = evaluated && evaluated.sessionId === session?.identity.sessionId &&
@@ -96,36 +104,61 @@ export default function FlowPanel({ lab, video, calibration, resultHost, enabled
   const rotationSupport = latest?.observation.rotationSupport;
   const eligiblePairs = setup && savedRun ? eligibleRotationPairs(rotationPairs(savedRun)).length : 0;
   const evaluation = savedRun?.alignmentEvaluation;
+  const lever = session && calibration ? readLeverArm(session.artifacts.get(artifactPaths.leverArm),
+    session.identity.sessionId, calibration.id) : null;
+  const liveFit = fusion?.id === savedRun?.id ? fusion?.run.rows.at(-1) : null;
+  const activeVio = !!active && active.id === fusion?.id;
+  const acquire = (enabled || keepVioTracking && activeVio) && (!activeVio || lab.sensorsActive);
 
   useEffect(() => {
     if (!active) return;
     const current = video.current;
-    if (!current || !enabled || !session || !calibration || session.identity.sessionId !== active.sessionId) {
+    if (!current || !acquire || !session || !calibration || session.identity.sessionId !== active.sessionId) {
       setActive(null);
       return;
     }
     try {
       const fit = active.alignment;
-      return trackFlow(current, session.identity.sessionT0Ms, calibration, active.calibration, active.id, {
+      const vio = fusion?.id === active.id ? fusion.run : null;
+      const feed = vio ? { id: active.id, row: null as ReturnType<VioRun['observe']> | null } : null;
+      session.vioLive = feed;
+      const release = trackFlow(current, session.identity.sessionT0Ms, calibration, active.calibration, active.id, {
         purpose: active.purpose, diagnostics: active.capture, rotation: fit ? {
           offsetMs: fit.cameraToGyroOffsetMs, read: (previous, frame) => session.sensorMode === 'device' ?
             gyroRotationFor(previous, frame, fit, new GyroTimeline(session.motion.rows.slice(-500))) : null,
         } : null,
       }, (observation, rotation) => {
           if (!active.rows.length) {
-            session.artifactSources.set(artifactPaths.visualOdometry, () => resultJson(active));
-            session.artifactSources.set(artifactPaths.features, () => featureCsv(active));
-            session.artifactSources.set(artifactPaths.opticalFlow, () => flowCsv(active));
+            if (active.purpose === 'alignment') {
+              session.artifactSources.set(artifactPaths.rotationEvaluation, () => resultJson(active));
+            } else {
+              session.artifacts.delete(artifactPaths.vio);
+              session.artifactSources.delete(artifactPaths.vio);
+              session.artifactSources.set(artifactPaths.visualOdometry, () => resultJson(active));
+              session.artifactSources.set(artifactPaths.features, () => featureCsv(active));
+              session.artifactSources.set(artifactPaths.opticalFlow, () => flowCsv(active));
+              if (vio) {
+                session.artifactSources.set(artifactPaths.vio, () => vioJson({ id: active.id, sessionId: active.sessionId,
+                  calibrationId: active.calibration.id }, vio, holdout));
+              }
+            }
           }
           const compensation = rotation ? compensatedTracks(observation.tracks, active.calibration, rotation, observation.direction !== null) : null;
-          active.rows.push({ observation, compensation });
+          const receivedTMs = performance.now() - session.identity.sessionT0Ms;
+          active.rows.push({ observation, compensation, deliveryLagMs: Math.max(0, receivedTMs - observation.frame.tMs) });
+          if (feed && vio && lab.sensorsActive) feed.row = vio.observe(observation, receivedTMs);
           setCount(active.rows.length);
         }, (reason) => { setMessage(reason); setActive(null); });
+      return () => {
+        release();
+        if (session.vioLive === feed) session.vioLive = null;
+      };
     } catch (cause) {
+      session.vioLive = null;
       setMessage(cause instanceof Error ? cause.message : String(cause));
       setActive(null);
     }
-  }, [active, enabled, session, calibration, video]);
+  }, [active, acquire, session, calibration, video, lab, fusion, holdout]);
 
   function begin(): void {
     const current = video.current && frameGeometry(video.current);
@@ -141,14 +174,31 @@ export default function FlowPanel({ lab, video, calibration, resultHost, enabled
       setMessage('フレーム通知APIを利用できないため、時刻差と軸を評価できません。');
       return;
     }
+    if (!setup && liveVio && (!alignment || !lever || !lab.sensorsActive || session.sensorMode !== 'device' ||
+      (holdout?.corrected.rms ?? 0) > vioSettings.maxTimingHoldoutRmsDeg)) {
+      setMessage('端末センサーの計測、同じセッションでの有効な時刻・軸の評価、中心間距離の登録が必要です。');
+      return;
+    }
     const next: FlowRun = { id: globalThis.crypto.randomUUID(), sessionId: session.identity.sessionId,
       purpose: setup ? 'alignment' : 'odometry', calibration: flowCalibration(calibration), alignment: setup ? null : alignment,
+      leverArm: !setup && liveVio ? lever ?? undefined : undefined,
       capture: { notifications: 0, repeatedSamples: 0, samplesWithoutFrameTiming: 0, lastNotification: null, stopped: null }, rows: [] };
     session.artifacts.set(artifactPaths.intrinsics, JSON.stringify(calibration));
     setMessage('');
     setCount(0);
     setRun(next);
+    setFusion(!setup && liveVio ? { id: next.id, run: new VioRun(session.recordings, alignment, lever) } : null);
     setActive(next);
+  }
+
+  function saveLever(): void {
+    if (!session || !calibration || leverDraft.some((value) => !value.trim())) return;
+    const [x, y, z, sigma] = leverDraft.map((value) => Number(value) / 1000);
+    const next = { deviceM: [x, y, z] as const, sigmaM: sigma };
+    if (!validLeverArm(next)) { setMessage('中心間距離は400 mm以内、不確かさは0より大きく400 mm以下で入力してください。'); return; }
+    session.artifacts.set(artifactPaths.leverArm, leverArmJson(next, session.identity.sessionId, calibration.id));
+    setMessage('中心間距離をこのセッションの校正に登録しました。');
+    setLeverDraft(['', '', '', '']);
   }
 
   function stop(): void {
@@ -180,12 +230,15 @@ export default function FlowPanel({ lab, video, calibration, resultHost, enabled
     setMessage('');
     try {
       const result = evaluateAlignment(rotationPairs(savedRun), new GyroTimeline(session.motion.rows), calibration.id, session.identity.sessionId);
+      const check = alignmentHoldout(result, new GyroTimeline(session.motion.rows));
       savedRun.alignmentEvaluation = result.diagnostics;
-      session.artifacts.set(artifactPaths.frameAlignment, JSON.stringify({ ...result, evaluationRunId: savedRun.id }, null, 2));
+      session.artifacts.set(artifactPaths.frameAlignment, JSON.stringify({ ...result, holdout: check, evaluationRunId: savedRun.id }, null, 2));
+      setHoldout(check);
       setEvaluated(result);
     } catch (cause) {
       savedRun.alignmentEvaluation = cause instanceof AlignmentError ? cause.diagnostics : undefined;
       setEvaluated(null);
+      setHoldout(null);
       setMessage(cause instanceof Error ? cause.message : String(cause));
     }
   }
@@ -207,7 +260,7 @@ export default function FlowPanel({ lab, video, calibration, resultHost, enabled
         onClick={() => active ? stop() : begin()}>{active ?
           (active.purpose === 'alignment' ? '評価用の記録を停止' : '画像推定を停止') :
           setup ? '評価用の回転を記録' : '画像推定を開始'}</button>
-      <button type="button" onClick={() => setSetup(!setup)}>{setup ? '結果へ戻る' : '時刻・軸の評価'}</button>
+      <button type="button" disabled={!!active} onClick={() => setSetup(!setup)}>{setup ? '結果へ戻る' : '時刻・軸の評価'}</button>
       {!setup && <button type="button" disabled={!!active || !savedRun?.rows.length}
         onClick={() => savedRun && downloadFile('monocular_vo.json', resultJson(savedRun), 'application/json')}>推定結果を保存</button>}
     </div>
@@ -217,10 +270,27 @@ export default function FlowPanel({ lab, video, calibration, resultHost, enabled
         <button type="button" disabled={!!active || (savedRun?.rows.length ?? 0) < 2 || session?.sensorMode !== 'device'} onClick={evaluate}>時刻差と軸を評価</button>
         {alignment && <button type="button" onClick={() => {
           setEvaluated(null);
+          setHoldout(null);
         }}>補償を解除</button>}
       </div>
       <p className="hint">{alignment ? `フレーム時刻への加算 ${alignment.cameraToGyroOffsetMs} ms · 候補範囲 ${alignment.plausibleOffsetMs.join('〜')} ms · 回転 RMS ${format(alignment.rmsDeg, 2)}° · ${alignment.pairCount} 区間。次回の画像推定から適用。` :
         '未評価 · ジャイロ補償は無効。内部校正があれば画像のみで推定できます。'}</p>
+      {alignment && <details open>
+        <summary>同期残差と中心間距離</summary>
+        <p className="hint">{alignment.gyroClock} · 探索比較範囲 {alignment.comparisonOffsetMs.join('〜')} ms · 回転残差 P90 {format(alignment.p90Deg, 2)}°</p>
+        <p className="hint">{holdout ? `後半 ${holdout.testPairs} 区間の回転RMS 補正前 ${format(holdout.uncorrected?.rms, 2)}° → 補正後 ${format(holdout.corrected.rms, 2)}° · 前半のみの最適時刻差 ${holdout.offsetMs} ms · 全区間との軸角差 ${format(holdout.rotationDifferenceDeg, 2)}°` :
+          '前半と後半を分けた検証には、両軸の回転と連続したジャイロ区間が必要です。'}</p>
+        <p className="hint">{lever ? `登録値 XYZ ${lever.deviceM.map((x) => format(x * 1000, 1)).join(' / ')} mm · 不確かさ ${format(lever.sigmaM * 1000, 1)} mm` :
+          '端末座標でIMU中心から光学中心へのベクトルを入力します。位置が不明な場合は未登録のままにしてください。'}</p>
+        <div className="vio-inputs">
+          {['X mm', 'Y mm', 'Z mm', '不確かさ mm'].map((label, index) =>
+            <label key={label}>{label}<input type="number" step="any" value={leverDraft[index]} onChange={(event) => {
+              const next = event.currentTarget.value;
+              setLeverDraft((values) => values.map((value, i) => i === index ? next : value));
+            }} /></label>)}
+        </div>
+        <button type="button" disabled={leverDraft.some((value) => !value.trim())} onClick={saveLever}>中心間距離を登録</button>
+      </details>}
       {savedRun && <p className="hint">カメラ通知 {savedRun.capture.notifications} 件 · 処理済み画像 {savedRun.rows.length} 枚
         {' · '}回転候補 {eligiblePairs} 区間（最低 {minAlignmentPairs}）</p>}
       {imageCheck && <p className="hint">直近 {Math.round(imageCheck.spanMs)} ms · 校正済み対応点 {imageCheck.calibratedTracks} 点
@@ -232,6 +302,10 @@ export default function FlowPanel({ lab, video, calibration, resultHost, enabled
       {savedRun && !active ? <button type="button" onClick={() =>
         downloadFile('monocular_vo.json', resultJson(savedRun), 'application/json')}>診断JSONを保存</button> : null}
     </div> : <>
+      <label className="vio-live-toggle"><input type="checkbox" checked={liveVio} disabled={!!active}
+        onChange={(event) => setLiveVio(event.currentTarget.checked)} />画像推定と同時にVIOを実行</label>
+      {liveFit && <p className="hint" role="status">VIO · {vioStatusLabels[liveFit.status]}
+        {liveFit.positionM && ` · XYZ ${liveFit.positionM.map((x) => format(x, 2)).join(' / ')} m`}</p>}
       <div className="vision-buttons flow-display-controls">
         <select aria-label="画像推定の表示" value={graph} onChange={(event) => setGraph(event.currentTarget.value as Graph)}>
           {Object.entries(graphs).map(([id, label]) => <option key={id} value={id}>{label}</option>)}

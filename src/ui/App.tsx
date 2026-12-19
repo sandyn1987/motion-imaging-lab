@@ -21,8 +21,9 @@ import { CameraPanel, FilesPanel } from './SidePanels';
 import type { FileKind } from './SidePanels';
 
 const modes: Record<InputMode, string> = { device: '端末センサー', still: '疑似入力 · 静止', sine: '疑似入力 · 正弦波' };
-const tabs = { measure: '計測', processing: '演算', camera: 'カメラ診断', files: '記録', translation: '並進評価', studio: '模擬撮影', replay: '再生' };
+const tabs = { measure: '計測', processing: '演算', camera: 'カメラ診断', files: '記録', translation: '並進評価', fusion: '統合推定', studio: '模擬撮影', replay: '再生' };
 const TranslationPanel = lazy(() => import('./TranslationPanel'));
+const VioPanel = lazy(() => import('./VioPanel'));
 const StudioPanel = lazy(() => import('./StudioPanel'));
 const ReplayPanel = lazy(() => import('./ReplayPanel'));
 const mobileLayout = '(max-width: 900px), (hover: none) and (pointer: coarse) and (max-width: 1100px)';
@@ -33,10 +34,12 @@ export default function App() {
   const [, tick] = useState(0);
   const [tab, setTab] = useState<keyof typeof tabs>('measure');
   const [showTranslation, setShowTranslation] = useState(false);
+  const [showFusion, setShowFusion] = useState(false);
   const [showStudio, setShowStudio] = useState(false);
   const [markerRun, setMarkerRun] = useState<MarkerRun | null>(null);
   const [markerActive, setMarkerActive] = useState(false);
   const [studioEstimator, setStudioEstimator] = useState<EstimatorId>('imu');
+  const [studioVioRotation, setStudioVioRotation] = useState(false);
   const [inputRevision, setInputRevision] = useState(0);
   const [input, setInput] = useState<ImportedSession | null>(null);
   const [archive, setArchive] = useState<SessionArchive | null>(null);
@@ -113,7 +116,8 @@ export default function App() {
   }, [archive, analysisSession]);
   const replay = archive ?? (input ? { input, captures: [], artifacts: new Map() } : liveReplay);
   const studioTracksMarker = !input && tab === 'studio' && studioEstimator === 'marker';
-  const studioShowsCamera = tab === 'studio' && (studioTracksMarker || lab.cameraActive);
+  const studioTracksVio = !input && tab === 'studio' && (studioEstimator === 'vio' || studioVioRotation);
+  const studioShowsCamera = tab === 'studio' && (studioTracksMarker || studioTracksVio || lab.cameraActive);
   const importLabel = originalKind === 'synthetic' ? '読み込んだ疑似入力' : originalKind === 'browser-api' ? '読み込んだ端末入力' : '読み込んだデータ';
   const classFor = (key: keyof typeof tabs, base: string) => tab === key ? base : `${base} mobile-inactive`;
   const warning = input ? input.warning : lab.warning;
@@ -283,6 +287,7 @@ export default function App() {
             aria-pressed={tab === key} disabled={key === 'replay' && (active || importing || (!input && !session))} onClick={() => {
               setTab(key);
               if (key === 'translation') setShowTranslation(true);
+              if (key === 'fusion') setShowFusion(true);
               if (key === 'studio') setShowStudio(true);
               if (key === 'replay' && !input && session) setLiveReplay(sessionArchive(session));
             }}>{tabs[key]}</button>)}
@@ -303,7 +308,7 @@ export default function App() {
           onClose={(event) => {
             if (event.target === event.currentTarget && !event.currentTarget.open) closeWorkspaceFixed();
           }}>
-          <div className="workspace-region" hidden={tab === 'translation' || tab === 'replay' || tab === 'studio' && !studioShowsCamera}>
+          <div className="workspace-region" hidden={tab === 'translation' || tab === 'fusion' || tab === 'replay' || tab === 'studio' && !studioShowsCamera}>
             <div className={tab === 'processing' ? 'workspace processing-active' : 'workspace'}>
               <Measurement className={classFor('measure', 'measurement')} input={input} session={session}
                 active={active} elapsed={elapsed} cursor={cursor} setCursor={setCursor} total={total} stats={stats}
@@ -312,7 +317,7 @@ export default function App() {
               <aside className="side-panels" aria-label="カメラと記録">
                 <CameraPanel className={studioShowsCamera ? 'panel camera-panel studio-camera-panel' : classFor('camera', 'panel camera-panel')} lab={lab} input={input}
                   importing={importing} recordings={recordings} onStart={() => setCursor(null)} comparison={comparison}
-                  acquire={!input && (studioTracksMarker || tab === 'camera' || (tab === 'measure' && !matchMedia(mobileLayout).matches))}
+                  acquire={!input && (studioTracksMarker || studioTracksVio || tab === 'camera' || (tab === 'measure' && !matchMedia(mobileLayout).matches))}
                   onMarkerRun={(run) => {
                     setMarkerRun(run);
                     if (session?.identity.sessionId === run.sessionId) {
@@ -321,7 +326,7 @@ export default function App() {
                       session.artifacts.set(artifactPaths.intrinsics, JSON.stringify(run.calibration));
                     }
                   }} onMarkerTracking={setMarkerActive} capture={captureButton}
-                  compact={studioShowsCamera} keepTracking={studioTracksMarker} />
+                  compact={studioShowsCamera} keepTracking={studioTracksMarker} keepVioTracking={studioTracksVio} />
                 <FilesPanel className={classFor('files', 'panel files-panel')} lab={lab} active={active} importing={importing}
                   input={input} recordings={recordings} total={total} onDownload={(kind) => void download(kind)} onImport={(files) => void loadFiles(files)} />
               </aside>
@@ -339,6 +344,12 @@ export default function App() {
               recordings={recordings} marker={currentMarker ?? loadedMarker} active={active} sessionId={analysisSession} inputKind={sourceKind}
               onArtifact={storeArtifact} />
           </Suspense></div>}
+          {showFusion && <div hidden={tab !== 'fusion'}><Suspense fallback={<p className="hint">統合推定を準備中…</p>}>
+            <VioPanel key={input ? `import-${inputRevision}` : analysisSession ?? 'empty'}
+              recordings={recordings} active={active} sessionId={analysisSession} inputKind={sourceKind}
+              getArtifact={(path) => input ? archive?.artifacts.get(path) :
+                session?.artifacts.get(path) ?? session?.artifactSources.get(path)?.()} onArtifact={storeArtifact} />
+          </Suspense></div>}
           {tab === 'replay' && replay && !active && <Suspense fallback={<div>
             <p className="hint">再生画面を準備中…</p>
             {fixedWorkspace === 'replay' && <button type="button" onClick={closeWorkspaceFixed}>閉じる</button>}
@@ -352,7 +363,7 @@ export default function App() {
             {fixedWorkspace === 'studio' && <button type="button" onClick={closeWorkspaceFixed}>閉じる</button>}
           </div>}>
             <StudioPanel visible={tab === 'studio'} lab={lab} imported={!!input} importing={importing}
-              markerRun={currentMarker} markerActive={markerActive} onEstimator={setStudioEstimator}
+              markerRun={currentMarker} markerActive={markerActive} onEstimator={setStudioEstimator} onVioRotation={setStudioVioRotation}
               fixed={fixedWorkspace === 'studio'} closeFixed={closeWorkspaceFixed} captureButton={captureButton} />
           </Suspense></div>}
         </dialog>

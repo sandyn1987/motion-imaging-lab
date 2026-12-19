@@ -5,7 +5,7 @@ import type { Lab } from '../recording/lab';
 import { HybridTrace } from '../recording/hybridTrace';
 import { APP_VERSION } from '../recording/session';
 import type { Session } from '../recording/session';
-import { ImuMotionEstimator, MarkerMotionEstimator } from '../estimation/motionEstimator';
+import { ImuMotionEstimator, MarkerMotionEstimator, VioMotionEstimator } from '../estimation/motionEstimator';
 import type { EstimatorId } from '../estimation/motionEstimator';
 import { densities, studio } from '../scenes/testStudio';
 import type { Density } from '../scenes/testStudio';
@@ -59,17 +59,18 @@ interface StudioProps {
   markerRun: MarkerRun | null;
   markerActive: boolean;
   onEstimator: (estimator: EstimatorId) => void;
+  onVioRotation: (active: boolean) => void;
   fixed: boolean;
   closeFixed: () => void;
   captureButton: ReactNode;
 }
 
 export default function StudioPanel({
-  visible, lab, imported, importing, markerRun, markerActive, onEstimator, fixed, closeFixed, captureButton,
+  visible, lab, imported, importing, markerRun, markerActive, onEstimator, onVioRotation, fixed, closeFixed, captureButton,
 }: StudioProps) {
   const [controls] = useState(() => new CameraController(studio.initialCamera));
   const [hybrid] = useState(() => new HybridPosition(controls.position));
-  const [estimators] = useState(() => ({ imu: new ImuMotionEstimator(), marker: new MarkerMotionEstimator() }));
+  const [estimators] = useState(() => ({ imu: new ImuMotionEstimator(), marker: new MarkerMotionEstimator(), vio: new VioMotionEstimator() }));
   const [local, setLocal] = useState(() => hybrid.snapshot);
   const [hasTrace, setHasTrace] = useState(false);
   const acquisition = useRef({ imported, markerRun, markerActive });
@@ -171,7 +172,15 @@ export default function StudioPanel({
       if (document.hidden) return;
       const dt = last ? (now - last) / 1000 : 0;
       last = now;
-      const poseChanged = controls.mode === 'sensor' && controls.observe(readPose(lab).observation);
+      const inputs = acquisition.current;
+      const estimatorInput = {
+        session: inputs.imported ? null : lab.session, sessionTMs: lab.time, sensorsActive: lab.sensorsActive,
+        markerRun: inputs.markerRun, markerActive: inputs.markerActive,
+      };
+      const fused = controls.mode === 'vio' ? estimators.vio.read(estimatorInput) : null;
+      const poseChanged = controls.mode === 'vio' ? controls.observeVio(fused?.sample?.orientationWorldFromDevice && !fused.issue ?
+        { origin: fused.sample.originId, seq: fused.sample.seq, q: fused.sample.orientationWorldFromDevice } : null) :
+        controls.mode === 'sensor' && controls.observe(readPose(lab).observation);
       const has = (...codes: string[]) => Number(codes.some((code) => pressed.current.has(code)));
       const input = {
         right: stick.current.right + has('KeyD', 'ArrowRight') - has('KeyA', 'ArrowLeft'),
@@ -185,11 +194,8 @@ export default function StudioPanel({
       if (moved) hybrid.manualPositionChanged();
       let tracked = false;
       if (hybrid.requested) {
-        const inputs = acquisition.current;
-        const reading = estimators[hybrid.settings.estimator].read({
-          session: inputs.imported ? null : lab.session, sessionTMs: lab.time, sensorsActive: lab.sensorsActive,
-          markerRun: inputs.markerRun, markerActive: inputs.markerActive,
-        }, hybrid.generation);
+        const reading = hybrid.settings.estimator === 'vio' && fused ? fused :
+          estimators[hybrid.settings.estimator].read(estimatorInput, hybrid.generation);
         tracked = hybrid.step(reading, controls.rotation, dt);
       }
       if (trace.current) appendTrace(generation === hybrid.generation ? undefined : manual ? 'manual-start' : 'manual-end');
@@ -345,7 +351,9 @@ export default function StudioPanel({
   }
 
   const { feed, pose } = mode === 'sensor' ? readPose(lab) : { feed: null, pose: null };
-  const tracking = mode === 'manual' ? '手動視点' :
+  const fusedView = mode === 'vio' ? estimators.vio.read({ session: imported ? null : lab.session, sessionTMs: lab.time,
+    sensorsActive: lab.sensorsActive, markerRun, markerActive }) : null;
+  const tracking = mode === 'manual' ? '手動視点' : fusedView ? fusedView.issue ? 'VIO姿勢の更新待ち · 最終姿勢を保持' : 'VIO姿勢同期中' :
     !feed ? '計測を開始してください' : pose?.blocked && feed.permission ? permissionLabels[feed.permission.state] :
       pose?.held ? '最終観測を保持' : pose?.observation ? '姿勢同期中' : pose?.detail ?? pose?.unavailable ?? '姿勢待ち';
   const pageIndex = fixedPages.findIndex(({ id }) => id === page);
@@ -421,7 +429,8 @@ export default function StudioPanel({
             const value = event.target.value as RotationMode;
             controls.setMode(value);
             setMode(value);
-          }}><option value="manual">手動</option><option value="sensor">姿勢同期</option></select></label>
+            onVioRotation(value === 'vio');
+          }}><option value="manual">手動</option><option value="sensor">姿勢同期</option><option value="vio">VIO姿勢（試作）</option></select></label>
           <label>垂直画角<select value={settings.fovDeg} onChange={(event) => changeSettings({ ...settings, fovDeg: Number(event.target.value) })}>
             {[40, 55, 70].map((fov) => <option key={fov} value={fov}>{fov}°</option>)}
           </select></label>

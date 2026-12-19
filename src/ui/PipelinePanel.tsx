@@ -14,6 +14,7 @@ import type { MonitorSlot } from './FixedMonitor';
 import { comparisonCharts } from './PipelineComparison';
 import { PipelineEditor } from './PipelineEditor';
 import { usePipelineRuns } from './usePipelineRuns';
+import { SpectrumPanel } from './SpectrumPanel';
 
 const PoseCanvas = lazy(() => import('../visualization/PoseCanvas').catch(() => ({
   default: () => <div className="pose-canvas"><p role="status">3D表示を読み込めませんでした。</p></div>,
@@ -189,6 +190,8 @@ export function PipelinePanel({ visible, recordings, elapsed, live, liveOrientat
           </div>
           {counts}
         </section>
+        <SpectrumPanel motion={motion} source={selectedPipeline.source} points={selectedRun?.points} outputUnit={selectedRun?.signal?.unit}
+          axis={axis} outputAxis={selectedRun?.signal?.shape === 'scalar' ? 0 : axis} start={start} end={end} unavailable={live || computing} />
         <section className="panel pose-panel" aria-labelledby="pose-heading">
           <div className="panel-heading"><h2 id="pose-heading">端末の3D姿勢</h2>
             <div className="panel-actions">

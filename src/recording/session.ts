@@ -11,7 +11,7 @@ import { SessionCaptures } from './media';
 export type StreamId = 'motion' | 'orientation' | 'camera';
 export type SensorId = Exclude<StreamId, 'camera'>;
 export const csvNames = { motion: 'motion.csv', orientation: 'orientation.csv', camera: 'camera_frames.csv' } as const;
-export const APP_VERSION = '0.7.4';
+export const APP_VERSION = '0.8.0';
 
 export interface Recordings {
   readonly motion: readonly Sample<MotionValue>[];
@@ -117,6 +117,7 @@ function frameExtras(seq: number, t0: number, info: VideoFrameCallbackMetadata) 
 }
 
 export class Session {
+  vioLive: { id: string; row: import('../estimation/vio').VioRow | null } | null = null;
   readonly captures = new SessionCaptures();
   readonly artifacts = new Map<string, string>();
   readonly artifactSources = new Map<string, () => string | undefined>();

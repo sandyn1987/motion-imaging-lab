@@ -154,13 +154,37 @@ function hasMultipleAxes(pairs: readonly RotationPair[]): boolean {
 function fitAtOffset(pairs: readonly RotationPair[], gyro: GyroTimeline, offset: number) {
   const samples = pairs.map(({ fromTMs, toTMs }) => gyro.rotation(fromTMs + offset, toTMs + offset)!.rotation);
   const fit = alignDirections(samples.map((rotation, i) => [rotationVector(rotation), rotationVector(pairs[i].camera2FromCamera1)]));
+  return { offset, fit, ...rotationResiduals(fit, pairs, samples) };
+}
+
+function rotationResiduals(fit: Rotation, pairs: readonly RotationPair[], samples: readonly Rotation[]) {
   const inverse = transpose(fit);
   const residuals = samples.map((sample, i) => {
     const predicted = compose(compose(fit, sample), inverse);
     return Math.hypot(...rotationVector(compose(transpose(predicted), pairs[i].camera2FromCamera1))) * degrees;
   }).sort((a, b) => a - b);
   const rms = Math.sqrt(residuals.reduce((sum, error) => sum + error * error, 0) / residuals.length);
-  return { offset, fit, rms, p90: residuals[Math.floor((residuals.length - 1) * 0.90)] };
+  return { rms, p90: residuals[Math.floor((residuals.length - 1) * 0.90)] };
+}
+
+export function alignmentHoldout(alignment: GyroAlignment, timeline: GyroTimeline) {
+  const { evaluationPairs, gyroClock, comparisonOffsetMs: [start, end] } = alignment;
+  const cut = evaluationPairs[Math.floor(evaluationPairs.length * 2 / 3)]?.fromTMs;
+  if (cut === undefined) return null;
+  const training = evaluationPairs.filter(({ toTMs }) => toTMs <= cut);
+  const test = evaluationPairs.filter(({ fromTMs }) => fromTMs >= cut + end - start);
+  if (training.length < 7 || test.length < 3 || !hasMultipleAxes(training) ||
+    ![...training, ...test].every(({ fromTMs, toTMs }) => timeline.coveredClock(fromTMs + start, toTMs + end) === gyroClock)) return null;
+  const fits = [];
+  for (let offset = start; offset <= end; offset += searchStepMs) fits.push(fitAtOffset(training, timeline, offset));
+  const best = fits.reduce((a, b) => a.rms <= b.rms ? a : b);
+  const samples = test.map(({ fromTMs, toTMs }) => timeline.rotation(fromTMs + best.offset, toTMs + best.offset)!.rotation);
+  const atZero = test.map(({ fromTMs, toTMs }) => timeline.rotation(fromTMs, toTMs));
+  const rotationDifferenceDeg = Math.hypot(...rotationVector(compose(transpose(alignment.rotationCameraFromDevice), best.fit))) * degrees;
+  return { trainingPairs: training.length, testPairs: test.length, offsetMs: best.offset, rotationDifferenceDeg,
+    corrected: rotationResiduals(best.fit, test, samples),
+    uncorrected: atZero.every((row) => row?.clock === gyroClock) ?
+      rotationResiduals(best.fit, test, atZero.map((row) => row!.rotation)) : null };
 }
 
 export function evaluateAlignment(input: readonly RotationPair[], gyro: GyroTimeline, calibrationId: string, sessionId: string): GyroAlignment {

@@ -1,10 +1,12 @@
 import type { EstimateIssue, EstimatorId } from '../estimation/motionEstimator';
 import type { HybridPosition, HybridSettings, LocalMode, LocalProfile } from '../simulation/hybridPosition';
 import { format } from './Diagnostics';
+import { vioStatusLabels } from './vioLabels';
 
 const issueLabels: Record<EstimateIssue, string> = {
   'sensor-stopped': 'IMUを使うには端末センサーの計測を開始してください。',
   'marker-stopped': 'ArUcoを使うにはカメラと姿勢記録を開始してください。',
+  'vio-stopped': '端末センサーとカメラを開始し、画像推定のVIOを有効にしてください。',
   'awaiting-sample': '新しい観測を待っています。',
   'stale-sample': '観測の更新が途切れました。',
   'bad-sample': '有効な位置推定が得られません。',
@@ -50,14 +52,16 @@ export function HybridControls({ snapshot, configure, toggle, rebase, saveTrace,
       </select></label>
       <label>推定器<select value={settings.estimator} onChange={(event) => configure({ ...settings, estimator: event.target.value as EstimatorId })}>
         <option value="imu">IMU＋ZUPT</option><option value="marker">ArUco/PnP</option>
-        <option disabled>VO（未実装）</option><option disabled>VIO（未実装）</option>
+        <option value="vio">VIO（試作）</option>
       </select></label>
       {!page && experience}
     </div>}
     {controlsVisible && <>
       {page && experience && <div className="studio-options">{experience}</div>}
       <p className="hint" role="status">{stateLabels[state]}{label && ` · ${label}`}</p>
-      {(observation?.quality === 'invalid' || issue === 'bad-sample') && observation && <p className="hint">観測状態 {observation.detail}</p>}
+      {(observation?.quality === 'invalid' || issue === 'bad-sample') && observation && <p className="hint">観測状態
+        {' '}{observation.source === 'vio' && observation.detail in vioStatusLabels ?
+          vioStatusLabels[observation.detail as keyof typeof vioStatusLabels] : observation.detail}</p>}
       {settings.mode !== 'off' && <p className="hint">制御変位 XYZ · {snapshot.appliedDeltaM.map((n) => format(n, 2)).join(' / ')} m</p>}
     </>}
     {(!page || page !== 'estimate-settings') && <div className="studio-reset">

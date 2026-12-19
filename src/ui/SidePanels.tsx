@@ -28,11 +28,12 @@ interface CameraProps {
   capture: ReactNode;
   compact: boolean;
   keepTracking: boolean;
+  keepVioTracking: boolean;
 }
 
 export function CameraPanel({
   className, lab, importing, input, recordings, onStart, comparison, acquire,
-  onMarkerRun, onMarkerTracking, capture, compact, keepTracking,
+  onMarkerRun, onMarkerTracking, capture, compact, keepTracking, keepVioTracking,
 }: CameraProps) {
   const video = useRef<HTMLVideoElement>(null);
   const workspace = useRef<HTMLDialogElement>(null);
@@ -131,7 +132,8 @@ export function CameraPanel({
         {showVision && <div className="camera-fixed-tools" hidden={!visionOpen}>
           <Suspense fallback={<p className="hint">画像処理を準備中…</p>}>
             <CameraVision lab={lab} video={video} identity={input ? undefined : lab.session?.identity}
-              playing={!input && running && !camera.muted} acquire={(visionOpen || keepTracking) && acquire} flowVisible={visionOpen}
+              playing={!input && running && !camera.muted} acquire={(visionOpen || keepTracking || keepVioTracking) && acquire}
+              flowVisible={visionOpen} keepVioTracking={keepVioTracking}
               flowResultHost={flowResultHost}
               onRun={onMarkerRun} onTracking={onMarkerTracking} onCalibration={(identity, calibration) => {
                 const session = lab.session;

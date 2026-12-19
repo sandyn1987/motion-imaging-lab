@@ -1,10 +1,12 @@
-import type { TimeSource } from '../core/samples';
+import type { Quat, TimeSource } from '../core/samples';
 import type { Session } from '../recording/session';
 import type { MarkerRun } from '../vision/types';
 import { InertialRun } from './inertial';
 import type { InertialRow, Vec3 } from './inertial';
+import { vioSettings } from './vio';
+import type { VioStatus } from './vio';
 
-export type EstimatorId = 'imu' | 'marker';
+export type EstimatorId = 'imu' | 'marker' | 'vio';
 
 export interface MotionEstimate {
   readonly source: EstimatorId;
@@ -16,13 +18,15 @@ export interface MotionEstimate {
   readonly frame: 'world' | 'marker';
   readonly scale: 'metric' | 'unknown';
   readonly quality: 'valid' | 'initializing' | 'invalid';
-  readonly detail: InertialRow['status'] | MarkerRun['rows'][number]['status'];
+  readonly detail: InertialRow['status'] | MarkerRun['rows'][number]['status'] | VioStatus;
   readonly positionM: Vec3 | null;
   readonly rotationMarkerFromCamera: readonly number[] | null;
+  readonly orientationWorldFromDevice?: Quat | null;
   readonly marker?: { readonly id: number; readonly sideM: number; readonly calibrationId: string };
 }
 
-export type EstimateIssue = 'sensor-stopped' | 'marker-stopped' | 'awaiting-sample' | 'stale-sample' | 'bad-sample' | 'scale-unknown' | 'invalid-alignment';
+export type EstimateIssue = 'sensor-stopped' | 'marker-stopped' | 'vio-stopped' | 'awaiting-sample' | 'stale-sample' |
+  'bad-sample' | 'scale-unknown' | 'invalid-alignment';
 export interface EstimateReading {
   readonly sample: MotionEstimate | null;
   readonly issue: EstimateIssue | null;
@@ -96,5 +100,21 @@ export class MarkerMotionEstimator implements MotionEstimator {
       marker: { id: markerRun.markerId, sideM: markerRun.markerSideM, calibrationId: markerRun.calibration.id },
     };
     return { sample, issue: sessionTMs - row.tMs > markerMaxAgeMs ? 'stale-sample' : null };
+  }
+}
+
+export class VioMotionEstimator implements MotionEstimator {
+  read({ session, sessionTMs, sensorsActive }: EstimatorInput): EstimateReading {
+    if (!sensorsActive || !session?.vioLive) return missing('vio-stopped');
+    const { row, id } = session.vioLive;
+    if (!row) return missing('awaiting-sample');
+    const age = sessionTMs - row.frame.tMs;
+    const valid = row.status === 'valid' && row.tMs !== null && row.positionM !== null && row.orientationWorldFromDevice !== null;
+    const sample: MotionEstimate = { source: 'vio', sessionId: session.identity.sessionId, originId: `${id}-${row.origin ?? 0}`,
+      seq: row.frame.seq, tMs: row.tMs ?? row.frame.tMs, timeSource: row.timingClock ?? row.frame.clock, frame: 'world',
+      scale: valid ? 'metric' : 'unknown', quality: valid ? 'valid' : 'invalid', detail: row.status,
+      positionM: row.positionM, rotationMarkerFromCamera: null, orientationWorldFromDevice: row.orientationWorldFromDevice };
+    return { sample, issue: age < 0 || age > vioSettings.maxLiveAgeMs ? 'stale-sample' :
+      valid ? null : row.status === 'scale-unobservable' || row.status === 'lever-arm-unknown' ? 'scale-unknown' : 'bad-sample' };
   }
 }

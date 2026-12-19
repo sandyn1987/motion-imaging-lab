@@ -17,7 +17,10 @@ export const artifactPaths = {
   hybrid: 'estimation/hybrid_control.json',
   pipelines: 'processed/pipelines.json',
   visualOdometry: 'estimation/monocular_vo.json',
+  vio: 'estimation/vio.json',
+  leverArm: 'calibration/camera_imu_lever_arm.json',
   frameAlignment: 'calibration/time_offset.json',
+  rotationEvaluation: 'calibration/rotation_evaluation.json',
   features: 'vision/feature_tracks.csv',
   opticalFlow: 'vision/optical_flow.csv',
 } as const;

@@ -150,6 +150,18 @@ thead th { color: var(--muted); font-weight: 650; background: #f1f6f4; }
 tbody th { font-weight: 650; }
 th:first-child { text-align: left; }
 .hint { color: var(--muted); line-height: 1.5; font-size: 11px; margin-top: 8px; }
+.vio-panel, .spectrum-panel { padding: 14px; }
+.vio-panel .vision-buttons, .vio-panel .table-wrap { margin-block: 10px; }
+.vio-inputs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin-block: 8px; }
+.vio-inputs label, .vio-frame { display: grid; gap: 4px; font-size: 12px; }
+.vio-inputs input { width: 100%; min-width: 0; }
+.vio-live-toggle { display: flex; align-items: center; gap: 6px; font-size: 12px; margin-block: 6px; }
+.vio-frame { margin-top: 12px; }
+.vio-trajectory { margin: 14px 0 0; border-top: 1px solid var(--line); padding-top: 8px; }
+.vio-trajectory svg { display: block; width: min(100%, 520px); }
+.vio-trajectory ul { display: flex; flex-wrap: wrap; gap: 6px 22px; margin: 0; padding-inline-start: 20px; font-size: 12px; }
+.spectrum-plot { width: min(100%, 680px); display: block; }
+.spectrum-plot text, .vio-trajectory text { font-size: 11px; fill: var(--muted); }
 .video-shell { aspect-ratio: 16 / 9; background: #192d2a; position: relative; border-radius: 8px; overflow: hidden; }
 .video-shell video { width: 100%; height: 100%; display: block; object-fit: contain; }
 .camera-empty { position: absolute; inset: 0; display: grid; justify-items: center; align-content: center; gap: 12px; background: #192d2a; color: #d0e8e1; font-size: 12px; }

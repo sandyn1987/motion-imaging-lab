@@ -2,6 +2,7 @@ import { Matrix4, Quaternion, Vector3 } from 'three';
 import type { Quat } from '../core/samples';
 import type { EstimateIssue, EstimateReading, EstimatorId, MotionEstimate } from '../estimation/motionEstimator';
 import { imuMaxAgeMs, markerMaxAgeMs } from '../estimation/motionEstimator';
+import { vioSettings } from '../estimation/vio';
 import { qThreeFromWorld } from '../visualization/pose';
 
 export type LocalMode = 'off' | 'always' | 'button';
@@ -129,7 +130,7 @@ export class HybridPosition {
     if (sample.quality !== 'valid' || !Number.isFinite(sample.tMs) || !sample.positionM?.every(Number.isFinite)) {
       return this.hold('bad-sample', false);
     }
-    const limit = sample.source === 'imu' ? imuMaxAgeMs : markerMaxAgeMs;
+    const limit = sample.source === 'imu' ? imuMaxAgeMs : sample.source === 'vio' ? vioSettings.maxVisualGapMs : markerMaxAgeMs;
     const previous = this.previous;
     if (!this.anchor || !sameOrigin(this.anchor, sample) ||
       (previous && sample.seq !== previous.seq && (sample.tMs <= previous.tMs || sample.tMs - previous.tMs > limit))) {

@@ -1,5 +1,6 @@
 import type { Axes } from '../core/samples';
 import { PoseMatcher, sensorInterval, supportedSensorClock } from '../core/sensorAlignment';
+import { GAP_MS } from '../core/time';
 import { rotateAxes } from '../processors/signal';
 import type { Recordings } from '../recording/session';
 
@@ -28,6 +29,7 @@ export interface InertialRow {
   readonly corrected: InertialState | null;
   readonly zupt: InertialState | null;
   readonly biasDevice: Vec3 | null;
+  readonly orientation?: ReturnType<PoseMatcher['match']>['q'];
   readonly status: 'missing-motion' | 'missing-pose' | 'missing-gyro' | 'calibrating' | 'moving' | 'stationary';
 }
 
@@ -80,7 +82,7 @@ export class InertialRun {
 
   constructor(
     private readonly recordings: Pick<Recordings, 'motion' | 'orientation'>,
-    private readonly motionStart = 0, orientationStart = 0,
+      private readonly motionStart = 0, orientationStart = 0, private readonly maxStepMs = GAP_MS,
   ) {
     this.matcher = new PoseMatcher(orientationStart);
   }
@@ -106,8 +108,9 @@ export class InertialRun {
       const previous = index > this.motionStart ? this.recordings.motion[index - 1] : undefined;
       const interval = sensorInterval(previous, point);
       const usable = supportedSensorClock(point) && Number.isFinite(point.tMs);
-      const dt = interval.kind === 'valid' && usable && previous && supportedSensorClock(previous) ? interval.dtMs / 1000 : null;
-      const pose = this.matcher.match(this.recordings.orientation, point, interval.kind !== 'valid' && interval.kind !== 'first');
+      const dt = interval.kind === 'valid' && interval.dtMs <= this.maxStepMs && usable && previous && supportedSensorClock(previous) ?
+        interval.dtMs / 1000 : null;
+      const pose = this.matcher.match(this.recordings.orientation, point, dt === null && interval.kind !== 'first');
       if (dt === null || this.poseSegment !== pose.segment) this.breakWorld();
       this.poseSegment = pose.segment;
 
@@ -151,7 +154,7 @@ export class InertialRun {
       if (world && !valid(world)) this.breakWorld();
       const stationary = this.quietSince !== null && point.tMs - this.quietSince >= inertialSettings.stillWindowMs;
       this.rows.push({
-        ...origin, baseline, biasDevice: this.bias,
+        ...origin, baseline, biasDevice: this.bias, orientation: pose.q,
         corrected: world && valid(world) ? this.corrected.step(world, dt) : null,
         zupt: world && valid(world) ? this.zupt.step(world, dt, stationary) : null,
         status: !this.bias ? 'calibrating' : stationary ? 'stationary' : 'moving',

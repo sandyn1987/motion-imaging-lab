@@ -3,13 +3,13 @@ import type { Intrinsics } from './types';
 import { minTracks, triangulate } from './twoView';
 import type { Correspondence, RelativePose, TwoViewResult } from './twoView';
 import { add, apply, compose, dot, scale, transpose, unit } from './voMath';
-import type { Point2 } from './voMath';
+import type { Point2, Rotation } from './voMath';
 
 type MapMatch = { world: Vec3; pixel: Point2; id: number };
 export type MapSolution = { pose: RelativePose; inliers: number; reprojectionPx: number };
 export type MapSolver = (matches: readonly MapMatch[]) => MapSolution | null;
 export type MapLocation = { segment: number; position: Vec3; inliers: number; reprojectionPx: number;
-  source: 'two-view' | 'pnp'; directionFromPrevious: Vec3 | null };
+  source: 'two-view' | 'pnp'; directionFromPrevious: Vec3 | null; rotationMapFromCamera: Rotation };
 
 function cameraCenter(pose: RelativePose): Vec3 {
   return scale(apply(transpose(pose.rotation), pose.translation), -1);
@@ -59,7 +59,7 @@ export class MonocularMap {
         }
         this.previousPose = result.pose;
         return { segment: this.segment, position, inliers: result.inliers, reprojectionPx: result.reprojectionPx,
-          directionFromPrevious, source: 'pnp' };
+          directionFromPrevious, source: 'pnp', rotationMapFromCamera: transpose(result.pose.rotation) };
       }
       this.break();
       return null;
@@ -71,7 +71,8 @@ export class MonocularMap {
     this.previousPose = pair.pose;
     const position = cameraCenter(pair.pose);
     return { segment: this.segment, position, inliers: pair.pointCloud.length,
-      reprojectionPx: pair.reprojectionPx ?? 0, source: 'two-view', directionFromPrevious: position };
+      reprojectionPx: pair.reprojectionPx ?? 0, source: 'two-view', directionFromPrevious: position,
+      rotationMapFromCamera: transpose(pair.pose.rotation) };
   }
 }
 
