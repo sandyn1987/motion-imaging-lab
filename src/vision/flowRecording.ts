@@ -1,4 +1,5 @@
-import type { FlowObservation, FlowPurpose } from './flowTypes';
+import { APP_VERSION } from '../recording/session';
+import type { FlowCaptureDiagnostics, FlowObservation, FlowPurpose } from './flowTypes';
 import type { AlignmentDiagnostics, Compensation, GyroAlignment, RotationPair } from './gyroAlignment';
 import { correspondences } from './twoView';
 import type { Intrinsics } from './types';
@@ -10,6 +11,7 @@ export interface FlowRun {
   calibration: Intrinsics;
   alignment: GyroAlignment | null;
   alignmentEvaluation?: AlignmentDiagnostics;
+  capture: FlowCaptureDiagnostics;
   rows: { observation: FlowObservation; compensation: Compensation | null }[];
 }
 
@@ -21,9 +23,10 @@ export function rotationPairs(run: FlowRun): RotationPair[] {
 
 export function resultJson(run: FlowRun): string {
   return JSON.stringify({
-    schemaVersion: 1, algorithmVersion: 1, runId: run.id, sessionId: run.sessionId,
+    schemaVersion: 1, algorithmVersion: 1, appVersion: APP_VERSION, runId: run.id, sessionId: run.sessionId,
     purpose: run.purpose, cameraCalibration: run.calibration, alignment: run.alignment,
     alignmentEvaluation: run.alignmentEvaluation ?? null, scale: 'unknown',
+    capture: run.capture,
     clock: 'session-relative ms; camera callback or poll time and separate video media clock; exposure time unknown',
     directionFrame: 'previous camera, +X right, +Y down, +Z forward',
     positionFrame: 'camera at first frame of each segment; bootstrap baseline 1 in arbitrary units; segments have independent origins and scales',

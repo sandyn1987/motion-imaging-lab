@@ -1,6 +1,6 @@
 import type { Mat } from '@techstark/opencv-js';
 import type { Vec3 } from '../estimation/inertial';
-import { maxAlignmentRotationDeg, maxAlignmentSpanMs, maxFlowGapMs, minAlignmentRotationDeg } from './flowTypes';
+import { frameProgress, maxAlignmentRotationDeg, maxAlignmentSpanMs, maxFlowGapMs, minAlignmentRotationDeg } from './flowTypes';
 import type { FlowFrame, FlowObservation, FlowPurpose } from './flowTypes';
 import { MonocularMap } from './monocularMap';
 import type { MapSolver } from './monocularMap';
@@ -124,9 +124,7 @@ export class FlowTracker {
       const gray = grayImage(cv, own, image);
       const previous = this.previous;
       const maxGap = this.purpose === 'alignment' ? maxAlignmentSpanMs : maxFlowGapMs;
-      const gap = previous && (frame.tMs <= previous.frame.tMs || frame.tMs - previous.frame.tMs > maxGap ||
-        frame.mediaTimeS <= previous.frame.mediaTimeS || frame.clock !== previous.frame.clock ||
-        (frame.presentedFrames !== null && previous.frame.presentedFrames !== null && frame.presentedFrames <= previous.frame.presentedFrames));
+      const gap = previous && (frame.tMs - previous.frame.tMs > maxGap || frameProgress(previous.frame, frame) !== 'new');
       const nextId = () => this.nextId++;
       if (!previous || gap) {
         this.map.break();

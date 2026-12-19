@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { MotionValue, Sample } from '../src/core/samples';
 import type { Vec3 } from '../src/estimation/inertial';
 import { FlowTracker } from '../src/vision/flowTracker';
-import { flowCalibration } from '../src/vision/flowTypes';
+import { flowCalibration, frameProgress } from '../src/vision/flowTypes';
 import { AlignmentError, compensatedTracks, evaluateAlignment, GyroTimeline } from '../src/vision/gyroAlignment';
 import type { RotationPair } from '../src/vision/gyroAlignment';
 import { MonocularMap } from '../src/vision/monocularMap';
@@ -45,6 +45,18 @@ function motionRows(start: number, stop: number, rate: (s: number) => Vec3): Sam
 }
 
 describe('Ver.0.7 対応点・回転補償・単眼VO', () => {
+  it('ライブ映像のmediaTimeが固定でも提示フレーム番号で進行を判定する', () => {
+    const first = { tMs: 5122, mediaTimeS: 0, presentedFrames: 62, clock: 'frame-callback' as const };
+    expect(frameProgress(first, { ...first, tMs: 5222, presentedFrames: 65 })).toBe('new');
+    expect(frameProgress(first, { ...first, tMs: 5222, presentedFrames: 65, mediaTimeS: null })).toBe('new');
+    expect(frameProgress(first, { ...first, tMs: 5222 })).toBe('repeated');
+    expect(frameProgress(first, { ...first, tMs: 5222, presentedFrames: 1 })).toBe('reset');
+    expect(frameProgress({ ...first, mediaTimeS: 1 }, { ...first, tMs: 5222, presentedFrames: 65 })).toBe('reset');
+    const poll = { ...first, presentedFrames: null, clock: 'video-poll' as const };
+    expect(frameProgress(poll, { ...poll, tMs: 5222, mediaTimeS: 0.1 })).toBe('new');
+    expect(frameProgress(poll, { ...poll, tMs: 5222 })).toBe('repeated');
+    expect(frameProgress(poll, { ...poll, tMs: 5222, mediaTimeS: null })).toBe('unavailable');
+  });
   it('内部校正の歪曲を補正してから画素へ戻す', () => {
     const calibration: Intrinsics = { ...k, distortion: [-0.23, 0.06, 0.003, -0.002, -0.015] };
     const [a, b, p, q, c] = calibration.distortion;
@@ -218,7 +230,7 @@ describe('Ver.0.7 対応点・回転補償・単眼VO', () => {
     };
     const frames = [];
     for (let seq = 1; seq <= 8; seq++) {
-      frames.push(await tracker.update({ seq, tMs: seq * 100, mediaTimeS: seq / 10, presentedFrames: seq,
+      frames.push(await tracker.update({ seq, tMs: seq * 100, mediaTimeS: 0, presentedFrames: 59 + seq * 3,
         clock: 'frame-callback' }, image((seq - 1) * 0.28)));
     }
     expect(frames[1].visualRotation).toBeNull();

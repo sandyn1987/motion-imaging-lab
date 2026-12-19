@@ -14,12 +14,36 @@ export const maxFlowGapMs = 950;
 export const flowMaxEdge = 640;
 export type FlowClock = 'frame-callback' | 'video-poll';
 export type FlowPurpose = 'odometry' | 'alignment';
-export interface FlowFrame {
-  seq: number;
+export interface FlowFrameTiming {
   tMs: number;
-  mediaTimeS: number;
+  mediaTimeS: number | null;
   presentedFrames: number | null;
   clock: FlowClock;
+}
+
+export interface FlowFrame extends FlowFrameTiming {
+  seq: number;
+}
+
+export interface FlowCaptureDiagnostics {
+  notifications: number;
+  repeatedSamples: number;
+  samplesWithoutFrameTiming: number;
+  lastNotification: FlowFrameTiming | null;
+  stopped: string | null;
+}
+
+export function frameProgress(previous: FlowFrameTiming | null, current: FlowFrameTiming) {
+  if (current.mediaTimeS === null && current.presentedFrames === null) return 'unavailable';
+  if (!previous) return 'new';
+  if (current.tMs <= previous.tMs || current.clock !== previous.clock) return 'reset';
+  if (previous.mediaTimeS !== null && current.mediaTimeS !== null && current.mediaTimeS < previous.mediaTimeS) return 'reset';
+  if (previous.presentedFrames !== null && current.presentedFrames !== null) {
+    if (current.presentedFrames < previous.presentedFrames) return 'reset';
+    return current.presentedFrames > previous.presentedFrames ? 'new' : 'repeated';
+  }
+  if (previous.mediaTimeS === null || current.mediaTimeS === null) return 'reset';
+  return current.mediaTimeS > previous.mediaTimeS ? 'new' : 'repeated';
 }
 
 export interface FlowObservation {

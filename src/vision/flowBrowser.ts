@@ -1,6 +1,7 @@
+import { finite } from '../core/samples';
 import { captureFrame, frameGeometry, VisionWorker } from './browser';
-import { alignmentFlowPeriodMs, flowPeriodMs, maxFlowFrames } from './flowTypes';
-import type { FlowFrame, FlowObservation, FlowPurpose } from './flowTypes';
+import { alignmentFlowPeriodMs, flowPeriodMs, frameProgress, maxFlowFrames } from './flowTypes';
+import type { FlowCaptureDiagnostics, FlowFrame, FlowFrameTiming, FlowObservation, FlowPurpose } from './flowTypes';
 import { sameGeometry } from './types';
 import type { Intrinsics } from './types';
 import type { Rotation } from './voMath';
@@ -12,12 +13,12 @@ interface FlowRotationFeed {
 
 export function trackFlow(
   video: HTMLVideoElement, sessionT0Ms: number, source: Intrinsics, calibration: Intrinsics, runId: string,
-  options: { purpose: FlowPurpose; rotation: FlowRotationFeed | null },
+  options: { purpose: FlowPurpose; rotation: FlowRotationFeed | null; diagnostics: FlowCaptureDiagnostics },
   onFrame: (result: FlowObservation, hint: Rotation | null) => void, onStop: (message: string) => void,
 ): () => void {
   const worker = new VisionWorker();
   const canvas = document.createElement('canvas');
-  const { purpose, rotation } = options;
+  const { purpose, rotation, diagnostics } = options;
   const periodMs = purpose === 'alignment' ? alignmentFlowPeriodMs : flowPeriodMs;
   let callback: number | undefined;
   let poll: number | undefined;
@@ -26,12 +27,13 @@ export function trackFlow(
   let processing = false;
   let seq = 0;
   let sampledAt = -Infinity;
-  let lastMediaTime = -1;
+  let lastFrame: FlowFrameTiming | null = null;
   let previous: FlowFrame | null = null;
 
   function stop(): void {
     if (stopped) return;
     stopped = true;
+    diagnostics.stopped ??= 'カメラまたは画像推定画面が終了しました。';
     if (callback !== undefined) video.cancelVideoFrameCallback?.(callback);
     if (poll !== undefined) window.clearInterval(poll);
     if (wait !== undefined) window.clearTimeout(wait);
@@ -40,6 +42,7 @@ export function trackFlow(
   }
   function finish(message: string): void {
     if (stopped) return;
+    diagnostics.stopped = message;
     stop();
     onStop(message);
   }
@@ -60,9 +63,18 @@ export function trackFlow(
   }
 
   function sample(now: number, info?: VideoFrameCallbackMetadata): void {
-    if (stopped || processing || document.hidden || now - sampledAt < periodMs - 2) return;
-    const mediaTime = info?.mediaTime ?? video.currentTime;
-    if (!Number.isFinite(mediaTime) || mediaTime === lastMediaTime) return;
+    if (stopped || document.hidden) return;
+    const presented = finite(info?.presentedFrames);
+    const timing: FlowFrameTiming = { tMs: now - sessionT0Ms,
+      mediaTimeS: finite(info ? info.mediaTime : video.currentTime),
+      presentedFrames: presented !== null && Number.isSafeInteger(presented) && presented >= 0 ? presented : null,
+      clock: info ? 'frame-callback' : 'video-poll' };
+    diagnostics.notifications++;
+    diagnostics.lastNotification = timing;
+    if (processing || now - sampledAt < periodMs - 2) return;
+    const progress = frameProgress(lastFrame, timing);
+    if (progress === 'repeated') { diagnostics.repeatedSamples++; return; }
+    if (progress === 'unavailable') { diagnostics.samplesWithoutFrameTiming++; return; }
     const geometry = frameGeometry(video);
     if (!geometry) return;
     if (!sameGeometry(geometry, source.geometry)) {
@@ -70,11 +82,10 @@ export function trackFlow(
       return;
     }
     sampledAt = now;
-    lastMediaTime = mediaTime;
+    lastFrame = timing;
     processing = true;
     try {
-      const frame: FlowFrame = { seq: ++seq, tMs: now - sessionT0Ms, mediaTimeS: mediaTime,
-        presentedFrames: info?.presentedFrames ?? null, clock: info ? 'frame-callback' : 'video-poll' };
+      const frame: FlowFrame = { seq: ++seq, ...timing };
       const image = captureFrame(canvas, video, calibration.geometry);
       const submit = () => {
         wait = undefined;

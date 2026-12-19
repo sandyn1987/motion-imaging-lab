@@ -101,7 +101,7 @@ export default function FlowPanel({ lab, video, calibration, enabled }: Props) {
     try {
       const fit = active.alignment;
       return trackFlow(current, session.identity.sessionT0Ms, calibration, active.calibration, active.id, {
-        purpose: active.purpose, rotation: fit ? {
+        purpose: active.purpose, diagnostics: active.capture, rotation: fit ? {
           offsetMs: fit.cameraToGyroOffsetMs, read: (previous, frame) => session.sensorMode === 'device' ?
             gyroRotationFor(previous, frame, fit, new GyroTimeline(session.motion.rows.slice(-500))) : null,
         } : null,
@@ -136,12 +136,22 @@ export default function FlowPanel({ lab, video, calibration, enabled }: Props) {
       return;
     }
     const next: FlowRun = { id: globalThis.crypto.randomUUID(), sessionId: session.identity.sessionId,
-      purpose: setup ? 'alignment' : 'odometry', calibration: flowCalibration(calibration), alignment: setup ? null : alignment, rows: [] };
+      purpose: setup ? 'alignment' : 'odometry', calibration: flowCalibration(calibration), alignment: setup ? null : alignment,
+      capture: { notifications: 0, repeatedSamples: 0, samplesWithoutFrameTiming: 0, lastNotification: null, stopped: null }, rows: [] };
     session.artifacts.set(artifactPaths.intrinsics, JSON.stringify(calibration));
     setMessage('');
     setCount(0);
     setRun(next);
     setActive(next);
+  }
+
+  function stop(): void {
+    if (!active) return;
+    active.capture.stopped = '操作で記録を停止しました。';
+    if (setup && active.rows.length < 2) {
+      setMessage('処理済みの画像が2枚未満です。カメラ通知の件数を確認し、診断JSONを保存してください。');
+    }
+    setActive(null);
   }
 
   function evaluate(): void {
@@ -179,7 +189,7 @@ export default function FlowPanel({ lab, video, calibration, enabled }: Props) {
   return <div className="flow-panel">
     <div className="vision-buttons">
       <button type="button" className={active ? 'stop' : 'primary'} disabled={!active && (!enabled || !calibration)}
-        onClick={() => active ? setActive(null) : begin()}>{active ?
+        onClick={() => active ? stop() : begin()}>{active ?
           (active.purpose === 'alignment' ? '評価用の記録を停止' : '画像推定を停止') :
           setup ? '評価用の回転を記録' : '画像推定を開始'}</button>
       <button type="button" onClick={() => setSetup(!setup)}>{setup ? '結果へ戻る' : '時刻・軸の評価'}</button>
@@ -187,21 +197,22 @@ export default function FlowPanel({ lab, video, calibration, enabled }: Props) {
     {setup ? <div className="flow-alignment">
       <p className="hint">端末センサーの計測を先に開始します。評価用の回転を記録し、離れた静止物にカメラを向けて、位置を保ちつつ左右・上下に回します。</p>
       <div className="vision-buttons">
-        <button type="button" disabled={!!active || !savedRun?.rows.length || session?.sensorMode !== 'device'} onClick={evaluate}>時刻差と軸を評価</button>
+        <button type="button" disabled={!!active || (savedRun?.rows.length ?? 0) < 2 || session?.sensorMode !== 'device'} onClick={evaluate}>時刻差と軸を評価</button>
         {alignment && <button type="button" onClick={() => {
           setEvaluated(null);
         }}>補償を解除</button>}
       </div>
       <p className="hint">{alignment ? `フレーム時刻への加算 ${alignment.cameraToGyroOffsetMs} ms · 候補範囲 ${alignment.plausibleOffsetMs.join('〜')} ms · 回転 RMS ${format(alignment.rmsDeg, 2)}° · ${alignment.pairCount} 区間。次回の画像推定から適用。` :
         '未評価 · ジャイロ補償は無効。内部校正があれば画像のみで推定できます。'}</p>
-      {savedRun && <p className="hint">画像 {savedRun.rows.length} 枚 · 回転候補 {eligiblePairs} 区間（最低 {minAlignmentPairs}）</p>}
+      {savedRun && <p className="hint">カメラ通知 {savedRun.capture.notifications} 件 · 処理済み画像 {savedRun.rows.length} 枚
+        {' · '}回転候補 {eligiblePairs} 区間（最低 {minAlignmentPairs}）</p>}
       {imageCheck && <p className="hint">直近 {Math.round(imageCheck.spanMs)} ms · 校正済み対応点 {imageCheck.calibratedTracks} 点
         {' · '}回転モデル一致 {rotationSupport == null ? '—' : `${format(rotationSupport * 100, 0)}%`}
         {' · '}画像回転 {format(imageCheck.rotationDeg, 2)}°</p>}
       {evaluation && <p className="hint">有効なジャイロ {evaluation.gyroSamples} 件 · {evaluation.timingEvaluated ?
         `ジャイロ対応 最大 ${evaluation.maxMatchedPairs} 区間 · 時刻差を比較可能 最大 ${evaluation.maxComparablePairs} 区間` :
         '時刻差の比較は未実行'}</p>}
-      {savedRun?.rows.length && !active ? <button type="button" onClick={() =>
+      {savedRun && !active ? <button type="button" onClick={() =>
         downloadFile('monocular_vo.json', resultJson(savedRun), 'application/json')}>診断JSONを保存</button> : null}
     </div> : <>
       <div className="vision-buttons">
