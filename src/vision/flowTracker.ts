@@ -1,7 +1,7 @@
 import type { Mat } from '@techstark/opencv-js';
 import type { Vec3 } from '../estimation/inertial';
 import { maxFlowGapMs } from './flowTypes';
-import type { FlowFrame, FlowObservation } from './flowTypes';
+import type { FlowFrame, FlowObservation, FlowPurpose } from './flowTypes';
 import { MonocularMap } from './monocularMap';
 import type { MapSolver } from './monocularMap';
 import { grayImage, withCv } from './opencv';
@@ -109,7 +109,7 @@ export class FlowTracker {
   private readonly map = new MonocularMap();
   private nextId = 1;
 
-  constructor(private readonly calibration: Intrinsics) {}
+  constructor(private readonly calibration: Intrinsics, private readonly purpose: FlowPurpose = 'odometry') {}
 
   update(frame: FlowFrame, image: ImageData, rotationHint: Rotation | null = null): Promise<FlowObservation> {
     return withCv((cv, own) => {
@@ -139,8 +139,9 @@ export class FlowTracker {
       const features = detect(cv, own, gray, tracks.map(({ id, to }) => ({ id, pixel: to })), nextId);
       this.previous = { frame, gray: new Uint8Array(gray.data), features };
       const pairs = correspondences(tracks, k);
-      const motion = estimateTwoView(pairs, k, () => homographySupport(cv, own, pairs), rotationHint);
-      const location = this.map.observe(pairs, motion, k, mapSolver(cv, own, k));
+      const rotationEvaluation = this.purpose === 'alignment';
+      const motion = estimateTwoView(pairs, k, () => homographySupport(cv, own, pairs), { rotationHint, rotationEvaluation });
+      const location = rotationEvaluation ? null : this.map.observe(pairs, motion, k, mapSolver(cv, own, k));
       const direction = location?.directionFromPrevious ??
         (motion.pose && scale(apply(transpose(motion.pose.rotation), motion.pose.translation), -1));
       return { frame, previous: previous.frame, status: location ? 'ok' : motion.status === 'ok' ? 'map-lost' : motion.status,

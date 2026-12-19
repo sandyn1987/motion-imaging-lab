@@ -5,12 +5,13 @@ import { artifactPaths } from '../storage/archive';
 import { downloadFile } from '../storage/files';
 import { frameGeometry } from '../vision/browser';
 import { trackFlow } from '../vision/flowBrowser';
-import { featureCsv, flowCsv, resultJson } from '../vision/flowRecording';
+import { featureCsv, flowCsv, resultJson, rotationPairs } from '../vision/flowRecording';
 import type { FlowRun } from '../vision/flowRecording';
 import { flowCalibration, maxFlowFrames } from '../vision/flowTypes';
 import type { FlowObservation } from '../vision/flowTypes';
-import { compensatedTracks, evaluateAlignment, gyroRotationFor, GyroTimeline } from '../vision/gyroAlignment';
-import type { GyroAlignment, RotationPair } from '../vision/gyroAlignment';
+import { AlignmentError, compensatedTracks, eligibleRotationPairs, evaluateAlignment, gyroRotationFor, GyroTimeline,
+  minAlignmentPairs } from '../vision/gyroAlignment';
+import type { GyroAlignment } from '../vision/gyroAlignment';
 import { sameGeometry } from '../vision/types';
 import type { Intrinsics } from '../vision/types';
 import { correspondences } from '../vision/twoView';
@@ -85,6 +86,8 @@ export default function FlowPanel({ lab, video, calibration, enabled }: Props) {
   const alignment = evaluated && evaluated.sessionId === session?.identity.sessionId &&
     evaluated.calibrationId === calibration?.id ? evaluated : null;
   const latest = savedRun?.rows.at(-1);
+  const eligiblePairs = setup && savedRun ? eligibleRotationPairs(rotationPairs(savedRun)).length : 0;
+  const evaluation = savedRun?.alignmentEvaluation;
 
   useEffect(() => {
     if (!active) return;
@@ -95,9 +98,12 @@ export default function FlowPanel({ lab, video, calibration, enabled }: Props) {
     }
     try {
       const fit = active.alignment;
-      return trackFlow(current, session.identity.sessionT0Ms, calibration, active.calibration, active.id,
-        fit ? { offsetMs: fit.cameraToGyroOffsetMs, read: (previous, frame) => session.sensorMode === 'device' ?
-          gyroRotationFor(previous, frame, fit, new GyroTimeline(session.motion.rows.slice(-500))) : null } : null, (observation, rotation) => {
+      return trackFlow(current, session.identity.sessionT0Ms, calibration, active.calibration, active.id, {
+        purpose: active.purpose, rotation: fit ? {
+          offsetMs: fit.cameraToGyroOffsetMs, read: (previous, frame) => session.sensorMode === 'device' ?
+            gyroRotationFor(previous, frame, fit, new GyroTimeline(session.motion.rows.slice(-500))) : null,
+        } : null,
+      }, (observation, rotation) => {
           if (!active.rows.length) {
             session.artifactSources.set(artifactPaths.visualOdometry, () => resultJson(active));
             session.artifactSources.set(artifactPaths.features, () => featureCsv(active));
@@ -119,8 +125,16 @@ export default function FlowPanel({ lab, video, calibration, enabled }: Props) {
       setMessage('内部校正と同じカメラ・向き・解像度でプレビューを開始してください。');
       return;
     }
+    if (setup && (session.sensorMode !== 'device' || !lab.sensorsActive)) {
+      setMessage('「端末センサー」を選び、計測開始を押してから回転を記録してください。');
+      return;
+    }
+    if (setup && typeof video.current?.requestVideoFrameCallback !== 'function') {
+      setMessage('フレーム通知APIを利用できないため、時刻差と軸を評価できません。');
+      return;
+    }
     const next: FlowRun = { id: globalThis.crypto.randomUUID(), sessionId: session.identity.sessionId,
-      calibration: flowCalibration(calibration), alignment, rows: [] };
+      purpose: setup ? 'alignment' : 'odometry', calibration: flowCalibration(calibration), alignment: setup ? null : alignment, rows: [] };
     session.artifacts.set(artifactPaths.intrinsics, JSON.stringify(calibration));
     setMessage('');
     setCount(0);
@@ -138,7 +152,7 @@ export default function FlowPanel({ lab, video, calibration, enabled }: Props) {
       return;
     }
     if (savedRun.alignment) {
-      setMessage('再評価する場合は補償を解除してから、画像推定で回転を記録してください。');
+      setMessage('この画面の「評価用の回転を記録」で、再評価用のデータを取得してください。');
       return;
     }
     if (savedRun.rows.at(-1)?.observation.frame.clock === 'video-poll') {
@@ -147,13 +161,12 @@ export default function FlowPanel({ lab, video, calibration, enabled }: Props) {
     }
     setMessage('');
     try {
-      const pairs: RotationPair[] = savedRun.rows.flatMap(({ observation: row }) =>
-        row.previous?.clock === 'frame-callback' && row.frame.clock === 'frame-callback' && row.visualRotation ?
-          [{ fromTMs: row.previous.tMs, toTMs: row.frame.tMs, camera2FromCamera1: row.visualRotation }] : []);
-      const result = evaluateAlignment(pairs, new GyroTimeline(session.motion.rows), calibration.id, session.identity.sessionId);
+      const result = evaluateAlignment(rotationPairs(savedRun), new GyroTimeline(session.motion.rows), calibration.id, session.identity.sessionId);
+      savedRun.alignmentEvaluation = result.diagnostics;
       session.artifacts.set(artifactPaths.frameAlignment, JSON.stringify({ ...result, evaluationRunId: savedRun.id }, null, 2));
       setEvaluated(result);
     } catch (cause) {
+      savedRun.alignmentEvaluation = cause instanceof AlignmentError ? cause.diagnostics : undefined;
       setEvaluated(null);
       setMessage(cause instanceof Error ? cause.message : String(cause));
     }
@@ -164,11 +177,13 @@ export default function FlowPanel({ lab, video, calibration, enabled }: Props) {
   return <div className="flow-panel">
     <div className="vision-buttons">
       <button type="button" className={active ? 'stop' : 'primary'} disabled={!active && (!enabled || !calibration)}
-        onClick={() => active ? setActive(null) : begin()}>{active ? '画像推定を停止' : '画像推定を開始'}</button>
+        onClick={() => active ? setActive(null) : begin()}>{active ?
+          (active.purpose === 'alignment' ? '評価用の記録を停止' : '画像推定を停止') :
+          setup ? '評価用の回転を記録' : '画像推定を開始'}</button>
       <button type="button" onClick={() => setSetup(!setup)}>{setup ? '結果へ戻る' : '時刻・軸の評価'}</button>
     </div>
     {setup ? <div className="flow-alignment">
-      <p className="hint">端末センサーと画像推定を開始し、模様の多い静止したシーンに向け、位置を保って2軸以上で回します。速度を変えてから画像推定を停止し、評価します。</p>
+      <p className="hint">端末センサーの計測を先に開始します。評価用の回転を記録し、模様の多い静止したシーンに向けて左右・上下に回します。回す速さを変え、画像記録を止めてから評価します。</p>
       <div className="vision-buttons">
         <button type="button" disabled={!!active || !savedRun?.rows.length || session?.sensorMode !== 'device'} onClick={evaluate}>時刻差と軸を評価</button>
         {alignment && <button type="button" onClick={() => {
@@ -177,6 +192,8 @@ export default function FlowPanel({ lab, video, calibration, enabled }: Props) {
       </div>
       <p className="hint">{alignment ? `フレーム時刻への加算 ${alignment.cameraToGyroOffsetMs} ms · 候補範囲 ${alignment.plausibleOffsetMs.join('〜')} ms · 回転 RMS ${format(alignment.rmsDeg, 2)}° · ${alignment.pairCount} 区間。次回の画像推定から適用。` :
         '未評価 · ジャイロ補償は無効。内部校正があれば画像のみで推定できます。'}</p>
+      {savedRun && <p className="hint">画像の回転候補 {eligiblePairs} 区間（最低 {minAlignmentPairs}）
+        {evaluation && ` · ジャイロ対応 最大 ${evaluation.maxMatchedPairs} 区間 · 時刻差を比較可能 最大 ${evaluation.maxComparablePairs} 区間 · 有効なジャイロ ${evaluation.gyroSamples} 件`}</p>}
     </div> : <>
       <div className="vision-buttons">
         <select aria-label="画像推定の表示" value={graph} onChange={(event) => setGraph(event.currentTarget.value as Graph)}>

@@ -13,13 +13,17 @@ const maxImuIntervalMs = 85;
 const degrees = 180 / Math.PI;
 const searchRadiusMs = 200;
 const searchStepMs = 10;
-const minPairs = 12;
+const comparisonRadiusMs = 40;
+export const minAlignmentPairs = 12;
+export const minAlignmentRotationDeg = 0.8;
 
 type GyroRow = { tMs: number; rate: Vec3 };
 type GyroSegment = { clock: TimeSource; rows: GyroRow[] };
 
 export class GyroTimeline {
   private readonly segments: GyroSegment[] = [];
+  private readonly maxSegmentEnd: number[];
+  readonly usableSamples: number;
 
   constructor(rows: readonly Sample<MotionValue>[]) {
     let current: GyroSegment | undefined;
@@ -38,14 +42,39 @@ export class GyroTimeline {
       current.rows.push({ tMs: row.tMs, rate: [x, y, z] });
       last = row;
     }
+    this.usableSamples = this.segments.reduce((count, segment) => count + segment.rows.length, 0);
+    this.segments.sort((a, b) => a.rows[0].tMs - b.rows[0].tMs);
+    let end = -Infinity;
+    this.maxSegmentEnd = this.segments.map(({ rows }) => (end = Math.max(end, rows.at(-1)!.tMs)));
+  }
+
+  private covering(from: number, to: number): GyroSegment | undefined {
+    if (from >= to) return undefined;
+    let found: GyroSegment | undefined;
+    let lo = 0, hi = this.segments.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (this.segments[mid].rows[0].tMs <= from) lo = mid + 1;
+      else hi = mid;
+    }
+    for (let i = lo - 1; i >= 0 && this.maxSegmentEnd[i] >= to; i--) {
+      const segment = this.segments[i];
+      if (segment.rows.at(-1)!.tMs < to) continue;
+      if (found) return undefined;
+      found = segment;
+    }
+    return found;
+  }
+
+  coveredClock(from: number, to: number): TimeSource | undefined {
+    return this.covering(from, to)?.clock;
   }
 
   /** X in device frame at the first endpoint → X in device frame at the second endpoint. */
   rotation(from: number, to: number) {
-    if (from >= to) return null;
-    const covering = this.segments.filter(({ rows }) => rows[0].tMs <= from && rows.at(-1)!.tMs >= to);
-    if (covering.length !== 1) return null;
-    const { rows, clock } = covering[0];
+    const segment = this.covering(from, to);
+    if (!segment) return null;
+    const { rows, clock } = segment;
     let lo = 0, hi = rows.length - 1;
     while (hi - lo > 1) {
       const m = (lo + hi) >>> 1;
@@ -89,49 +118,116 @@ export interface GyroAlignment {
   p90Deg: number;
   evaluationPairs: readonly RotationPair[];
   offsetScores: readonly { offsetMs: number; rmsDeg: number }[];
+  comparisonOffsetMs: readonly [number, number];
+  diagnostics: AlignmentDiagnostics;
 }
 
 export type RotationPair = { fromTMs: number; toTMs: number; camera2FromCamera1: Rotation };
 
-export function evaluateAlignment(input: readonly RotationPair[], gyro: GyroTimeline, calibrationId: string, sessionId: string): GyroAlignment {
-  const pairs = input.filter(({ camera2FromCamera1 }) => {
+export interface AlignmentDiagnostics {
+  visualPairs: number;
+  angleEligiblePairs: number;
+  gyroSamples: number;
+  maxMatchedPairs: number;
+  maxComparablePairs: number;
+}
+
+export class AlignmentError extends Error {
+  constructor(message: string, readonly diagnostics: AlignmentDiagnostics) { super(message); }
+}
+
+export function eligibleRotationPairs(input: readonly RotationPair[]): RotationPair[] {
+  return input.filter(({ camera2FromCamera1 }) => {
     const angle = Math.hypot(...rotationVector(camera2FromCamera1)) * degrees;
-    return angle >= 1.2 && angle <= 35;
-  }).filter(({ fromTMs, toTMs }) => gyro.rotation(fromTMs - searchRadiusMs, toTMs + searchRadiusMs));
-  if (pairs.length < minPairs) throw new Error('時間が対応した回転区間が不足しています。静止した模様の多いシーンで、2軸以上を速度を変えながら回してください。');
-  const image = pairs.map(({ camera2FromCamera1 }) => rotationVector(camera2FromCamera1));
-  const axes = image.map(unit);
+    return angle >= minAlignmentRotationDeg && angle <= 35;
+  });
+}
+
+function hasMultipleAxes(pairs: readonly RotationPair[]): boolean {
+  const axes = pairs.map(({ camera2FromCamera1 }) => unit(rotationVector(camera2FromCamera1)));
   const covariance = [0, 1, 2].map((i) => [0, 1, 2].map((j) => axes.reduce((sum, axis) => sum + axis[i] * axis[j], 0)));
   const [first, second] = symmetricEigen(covariance);
-  if (second.value < first.value * 0.12) throw new Error('回転軸が偏っています。端末の左右と上下など、異なる2軸以上で回転してください。');
-  const candidates = [];
-  for (let offset = -searchRadiusMs; offset <= searchRadiusMs; offset += searchStepMs) {
-    const samples = pairs.map(({ fromTMs, toTMs }) => gyro.rotation(fromTMs + offset, toTMs + offset)!);
-    const clock = samples[0].clock;
-    if (!samples.every((row) => row.clock === clock)) continue;
-    const directions = samples.map(({ rotation }, i) => [rotationVector(rotation), image[i]] as const);
-    const fit = alignDirections(directions);
-    const score = (rotation: Rotation) => samples.map((sample, i) => {
-      const predicted = compose(compose(rotation, sample.rotation), transpose(rotation));
-      return Math.hypot(...rotationVector(compose(transpose(predicted), pairs[i].camera2FromCamera1))) * degrees;
-    });
-    const residuals = score(fit).sort((a, b) => a - b);
-    const rms = Math.sqrt(residuals.reduce((sum, error) => sum + error * error, 0) / residuals.length);
-    candidates.push({ clock, offset, fit, rms, p90: residuals[Math.floor((residuals.length - 1) * 0.90)] });
+  return second.value >= first.value * 0.12;
+}
+
+function fitAtOffset(pairs: readonly RotationPair[], gyro: GyroTimeline, offset: number) {
+  const samples = pairs.map(({ fromTMs, toTMs }) => gyro.rotation(fromTMs + offset, toTMs + offset)!.rotation);
+  const fit = alignDirections(samples.map((rotation, i) => [rotationVector(rotation), rotationVector(pairs[i].camera2FromCamera1)]));
+  const inverse = transpose(fit);
+  const residuals = samples.map((sample, i) => {
+    const predicted = compose(compose(fit, sample), inverse);
+    return Math.hypot(...rotationVector(compose(transpose(predicted), pairs[i].camera2FromCamera1))) * degrees;
+  }).sort((a, b) => a - b);
+  const rms = Math.sqrt(residuals.reduce((sum, error) => sum + error * error, 0) / residuals.length);
+  return { offset, fit, rms, p90: residuals[Math.floor((residuals.length - 1) * 0.90)] };
+}
+
+export function evaluateAlignment(input: readonly RotationPair[], gyro: GyroTimeline, calibrationId: string, sessionId: string): GyroAlignment {
+  const pairs = eligibleRotationPairs(input);
+  const diagnostics: AlignmentDiagnostics = { visualPairs: input.length, angleEligiblePairs: pairs.length,
+    gyroSamples: gyro.usableSamples, maxMatchedPairs: 0, maxComparablePairs: 0 };
+  const fail = (message: string): never => { throw new AlignmentError(message, diagnostics); };
+  if (pairs.length < minAlignmentPairs) {
+    fail('画像で確認できた回転区間が不足しています。離れた位置にある模様を映し、端末の位置を保ってゆっくり回してください。');
   }
-  candidates.sort((a, b) => a.rms - b.rms);
-  const best = candidates[0];
-  if (!best || best.rms > 2 || best.p90 > 3) throw new Error('画像回転とジャイロが十分に一致しません。実カメラ条件・端末の回し方・センサーの欠損を確認してください。');
-  const plausible = candidates.filter(({ rms }) => rms <= best.rms + Math.max(0.12, best.rms * 0.2)).map(({ offset }) => offset);
+  if (gyro.usableSamples < 2) {
+    fail('ジャイロの3軸を取得できていません。「端末センサー」で計測を開始し、角速度の値とSafariの許可を確認してください。');
+  }
+
+  const candidates: (ReturnType<typeof fitAtOffset> & {
+    clock: TimeSource; pairs: RotationPair[]; comparison: readonly [number, number];
+  })[] = [];
+  for (let offset = -searchRadiusMs; offset <= searchRadiusMs; offset += searchStepMs) {
+    const matched = new Map<TimeSource, number>();
+    const common = new Map<TimeSource, RotationPair[]>();
+    const comparison = [Math.max(-searchRadiusMs, offset - comparisonRadiusMs), Math.min(searchRadiusMs, offset + comparisonRadiusMs)] as const;
+    const neighbors = Array.from({ length: (comparison[1] - comparison[0]) / searchStepMs + 1 }, (_, i) => comparison[0] + i * searchStepMs);
+    for (const pair of pairs) {
+      const clock = gyro.coveredClock(pair.fromTMs + offset, pair.toTMs + offset);
+      if (!clock) continue;
+      const count = (matched.get(clock) ?? 0) + 1;
+      matched.set(clock, count);
+      diagnostics.maxMatchedPairs = Math.max(diagnostics.maxMatchedPairs, count);
+      // Compare nearby offsets using the same evidence, without requiring coverage at distant offsets.
+      if (gyro.coveredClock(pair.fromTMs + comparison[0], pair.toTMs + comparison[1]) !== clock ||
+        !neighbors.every((neighbor) => gyro.coveredClock(pair.fromTMs + neighbor, pair.toTMs + neighbor) === clock)) continue;
+      const group = common.get(clock) ?? [];
+      group.push(pair);
+      common.set(clock, group);
+    }
+    for (const [clock, group] of common) {
+      diagnostics.maxComparablePairs = Math.max(diagnostics.maxComparablePairs, group.length);
+      if (group.length >= minAlignmentPairs && hasMultipleAxes(group)) {
+        candidates.push({ ...fitAtOffset(group, gyro, offset), clock, pairs: group, comparison });
+      }
+    }
+  }
+  if (diagnostics.maxComparablePairs < minAlignmentPairs) {
+    fail('ジャイロと連続して照合できる回転区間が不足しています。端末センサーを先に開始し、画像記録を止めるまで計測を続けてください。角速度の途切れも確認してください。');
+  }
+  candidates.sort((a, b) => a.rms - b.rms || b.pairs.length - a.pairs.length);
+  const anchor = candidates[0];
+  if (!anchor) return fail('回転軸が偏っています。左右と上下など、異なる2軸で速度を変えながら回してください。');
+  const scores = [];
+  for (let offset = anchor.comparison[0]; offset <= anchor.comparison[1]; offset += searchStepMs) {
+    scores.push(fitAtOffset(anchor.pairs, gyro, offset));
+  }
+  const best = scores.reduce((best, row) => row.rms < best.rms ? row : best);
+  if (best.rms > 2 || best.p90 > 3) fail('画像回転とジャイロが十分に一致しません。実カメラ条件・端末の回し方・センサーの欠損を確認してください。');
+  const tolerance = best.rms + Math.max(0.12, best.rms * 0.2);
+  const plausible = scores.filter(({ rms }) => rms <= tolerance).map(({ offset }) => offset);
   const earliest = Math.min(...plausible), latest = Math.max(...plausible);
-  if (earliest === -searchRadiusMs || latest === searchRadiusMs || latest - earliest > 60) {
-    throw new Error('時刻差を絞り込めません。回す速さを変え、止める・反転する動きを各軸で試してください。');
+  const competing = candidates.some((row) => row.clock === anchor.clock && row.pairs.length >= anchor.pairs.length * 0.8 &&
+    row.rms <= tolerance && (row.offset < anchor.comparison[0] || row.offset > anchor.comparison[1]));
+  if (competing || earliest === anchor.comparison[0] || latest === anchor.comparison[1] || latest - earliest > 60) {
+    fail('時刻差を絞り込めません。回す速さを変え、止める・反転する動きを各軸で試してください。');
   }
   return { schemaVersion: 1, method: 'rotation-only-image-vs-gyro-grid', calibrationId, sessionId,
-    cameraClock: 'frame-callback', gyroClock: best.clock, cameraToGyroOffsetMs: best.offset,
-    plausibleOffsetMs: [earliest, latest], rotationCameraFromDevice: best.fit, pairCount: pairs.length,
-    evaluatedFromTMs: pairs[0].fromTMs, evaluatedToTMs: pairs.at(-1)!.toTMs, rmsDeg: best.rms, p90Deg: best.p90,
-    evaluationPairs: pairs, offsetScores: [...candidates].sort((a, b) => a.offset - b.offset).map(({ offset, rms }) =>
+    cameraClock: 'frame-callback', gyroClock: anchor.clock, cameraToGyroOffsetMs: best.offset,
+    plausibleOffsetMs: [earliest, latest], rotationCameraFromDevice: best.fit, pairCount: anchor.pairs.length,
+    evaluatedFromTMs: anchor.pairs[0].fromTMs, evaluatedToTMs: anchor.pairs.at(-1)!.toTMs, rmsDeg: best.rms, p90Deg: best.p90,
+    evaluationPairs: anchor.pairs, comparisonOffsetMs: anchor.comparison, diagnostics,
+    offsetScores: scores.map(({ offset, rms }) =>
       ({ offsetMs: offset, rmsDeg: rms })) };
 }
 

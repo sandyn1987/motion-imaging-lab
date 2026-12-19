@@ -3,7 +3,7 @@ import type { MotionValue, Sample } from '../src/core/samples';
 import type { Vec3 } from '../src/estimation/inertial';
 import { FlowTracker } from '../src/vision/flowTracker';
 import { flowCalibration } from '../src/vision/flowTypes';
-import { compensatedTracks, evaluateAlignment, GyroTimeline } from '../src/vision/gyroAlignment';
+import { AlignmentError, compensatedTracks, evaluateAlignment, GyroTimeline } from '../src/vision/gyroAlignment';
 import type { RotationPair } from '../src/vision/gyroAlignment';
 import { MonocularMap } from '../src/vision/monocularMap';
 import { correspondences, estimateTwoView } from '../src/vision/twoView';
@@ -137,6 +137,42 @@ describe('Ver.0.7 対応点・回転補償・単眼VO', () => {
       camera2FromCamera1: single.rotation(fromTMs, toTMs)!.rotation }));
     expect(() => evaluateAlignment(yaw, single, k.id, 's')).toThrow('回転軸');
     expect(distance(project([0, 0, 1], k)!, [320, 240])).toBe(0);
+  });
+
+  it('探索範囲の端にジャイロ欠損があっても実際に重なる区間を使い、時刻由来を混ぜない', () => {
+    const common = motionRows(0, 16_000, (s) => [0.82 * Math.sin(s * 7.2), 0.70 * Math.cos(s * 5.3), 0.48 * Math.sin(s * 9.08)]);
+    const rows = common.filter((row) => row.tMs % 500 <= 340).map((row) => row.tMs < 8_000 ? row :
+      { ...row, timeSource: 'callback-monotonic' as const });
+    const gyro = new GyroTimeline(rows);
+    const axis = turn([1, 0.35, -0.3], 1.43), offset = -60;
+    const pairs: RotationPair[] = Array.from({ length: 30 }, (_, i) => {
+      const fromTMs = 500 * (i + 1) + 155, toTMs = fromTMs + 130;
+      const predicted = gyro.rotation(fromTMs + offset, toTMs + offset)!.rotation;
+      return { fromTMs, toTMs, camera2FromCamera1: compose(compose(axis, predicted), transpose(axis)) };
+    });
+    expect(pairs.every(({ fromTMs, toTMs }) => gyro.rotation(fromTMs - 200, toTMs + 200) === null)).toBe(true);
+    const alignment = evaluateAlignment(pairs, gyro, k.id, 'gaps');
+    expect(alignment.cameraToGyroOffsetMs).toBe(offset);
+    expect(alignment.rmsDeg).toBeLessThan(1e-6);
+    expect(alignment.pairCount).toBeGreaterThanOrEqual(12);
+    expect(alignment.evaluationPairs.every(({ fromTMs, toTMs }) =>
+      gyro.coveredClock(fromTMs + offset, toTMs + offset) === alignment.gyroClock)).toBe(true);
+  });
+
+  it('画像側の不足・未取得のジャイロ・時刻の不一致を別々に診断する', () => {
+    const rotation = turn([1, 0, 0], 0.09);
+    const pairs = Array.from({ length: 16 }, (_, i) => ({ fromTMs: 2000 + i * 100, toTMs: 2100 + i * 100, camera2FromCamera1: rotation }));
+    expect(() => evaluateAlignment(pairs.slice(0, 5), new GyroTimeline([]), k.id, 's')).toThrow('画像で確認');
+    expect(() => evaluateAlignment(pairs, new GyroTimeline([]), k.id, 's')).toThrow('ジャイロの3軸');
+    try {
+      evaluateAlignment(pairs, new GyroTimeline(motionRows(0, 100, () => [1, 0, 0])), k.id, 's');
+      expect.unreachable('対応する時刻のジャイロなし');
+    } catch (cause) {
+      expect(cause).toBeInstanceOf(AlignmentError);
+      expect((cause as AlignmentError).diagnostics).toMatchObject({
+        angleEligiblePairs: 16, gyroSamples: 11, maxMatchedPairs: 0, maxComparablePairs: 0,
+      });
+    }
   });
 
   it('同梱OpenCV.jsで実画像配列から特徴点とフローを得て不連続を区切る', async () => {

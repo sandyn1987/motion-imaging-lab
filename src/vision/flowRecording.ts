@@ -1,24 +1,34 @@
-import type { FlowObservation } from './flowTypes';
-import type { Compensation, GyroAlignment } from './gyroAlignment';
+import type { FlowObservation, FlowPurpose } from './flowTypes';
+import type { AlignmentDiagnostics, Compensation, GyroAlignment, RotationPair } from './gyroAlignment';
 import { correspondences } from './twoView';
 import type { Intrinsics } from './types';
 
 export interface FlowRun {
   id: string;
   sessionId: string;
+  purpose: FlowPurpose;
   calibration: Intrinsics;
   alignment: GyroAlignment | null;
+  alignmentEvaluation?: AlignmentDiagnostics;
   rows: { observation: FlowObservation; compensation: Compensation | null }[];
+}
+
+export function rotationPairs(run: FlowRun): RotationPair[] {
+  return run.rows.flatMap(({ observation: row }) =>
+    row.previous?.clock === 'frame-callback' && row.frame.clock === 'frame-callback' && row.visualRotation ?
+      [{ fromTMs: row.previous.tMs, toTMs: row.frame.tMs, camera2FromCamera1: row.visualRotation }] : []);
 }
 
 export function resultJson(run: FlowRun): string {
   return JSON.stringify({
     schemaVersion: 1, algorithmVersion: 1, runId: run.id, sessionId: run.sessionId,
-    cameraCalibration: run.calibration, alignment: run.alignment, scale: 'unknown',
+    purpose: run.purpose, cameraCalibration: run.calibration, alignment: run.alignment,
+    alignmentEvaluation: run.alignmentEvaluation ?? null, scale: 'unknown',
     clock: 'session-relative ms; camera callback or poll time and separate video media clock; exposure time unknown',
     directionFrame: 'previous camera, +X right, +Y down, +Z forward',
     positionFrame: 'camera at first frame of each segment; bootstrap baseline 1 in arbitrary units; segments have independent origins and scales',
-    algorithm: 'Shi-Tomasi, forward/backward pyramidal LK, normalized eight-point RANSAC, cheirality and reprojection, shared landmark PnP',
+    algorithm: run.purpose === 'alignment' ? 'Shi-Tomasi, forward/backward pyramidal LK, rotation-only consensus' :
+      'Shi-Tomasi, forward/backward pyramidal LK, normalized eight-point RANSAC, cheirality and reprojection, shared landmark PnP',
     rows: run.rows.map(({ observation, compensation }) => {
       const { tracks, inlierIds, ...rest } = observation;
       return { ...rest, tracked: tracks.length, inliers: inlierIds.length,

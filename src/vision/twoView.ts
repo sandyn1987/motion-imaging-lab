@@ -117,7 +117,7 @@ export interface TwoViewResult {
 }
 
 export function estimateTwoView(rows: readonly Correspondence[], k: Intrinsics,
-  homographySupport: () => number | null, rotationHint: Rotation | null = null): TwoViewResult {
+  homographySupport: () => number | null, options: { rotationHint?: Rotation | null; rotationEvaluation?: boolean } = {}): TwoViewResult {
   const out: TwoViewResult = { status: 'few-tracks', pose: null, rotationOnly: null, inlierIds: [],
     pointCloud: [], parallaxDeg: null, reprojectionPx: null, rotationSupport: null, homographySupport: null };
   if (rows.length < minTracks) return out;
@@ -130,6 +130,8 @@ export function estimateTwoView(rows: readonly Correspondence[], k: Intrinsics,
     return { ...out, status: moving ? 'rotation-only' : 'low-parallax',
       inlierIds: rotation.inliers.map((i) => rows[i].id), rotationOnly: moving ? rotation.rotation : null };
   }
+  if (options.rotationEvaluation) return { ...out, status: 'weak-consensus' };
+  const { rotationHint } = options;
   if (rotationHint) {
     const supported = rows.filter(({ ray1, pixel2 }) => {
       const predicted = project(apply(rotationHint, ray1), k);

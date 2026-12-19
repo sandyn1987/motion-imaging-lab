@@ -6,9 +6,11 @@ import type { Rotation } from './voMath';
 
 export const maxFlowFrames = 240;
 export const flowPeriodMs = 200;
+export const alignmentFlowPeriodMs = 100;
 export const maxFlowGapMs = 950;
 export const flowMaxEdge = 640;
 export type FlowClock = 'frame-callback' | 'video-poll';
+export type FlowPurpose = 'odometry' | 'alignment';
 export interface FlowFrame {
   seq: number;
   tMs: number;

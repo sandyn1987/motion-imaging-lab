@@ -1,6 +1,6 @@
 import { captureFrame, frameGeometry, VisionWorker } from './browser';
-import { flowPeriodMs, maxFlowFrames } from './flowTypes';
-import type { FlowFrame, FlowObservation } from './flowTypes';
+import { alignmentFlowPeriodMs, flowPeriodMs, maxFlowFrames } from './flowTypes';
+import type { FlowFrame, FlowObservation, FlowPurpose } from './flowTypes';
 import { sameGeometry } from './types';
 import type { Intrinsics } from './types';
 import type { Rotation } from './voMath';
@@ -12,10 +12,13 @@ interface FlowRotationFeed {
 
 export function trackFlow(
   video: HTMLVideoElement, sessionT0Ms: number, source: Intrinsics, calibration: Intrinsics, runId: string,
-  rotation: FlowRotationFeed | null, onFrame: (result: FlowObservation, hint: Rotation | null) => void, onStop: (message: string) => void,
+  options: { purpose: FlowPurpose; rotation: FlowRotationFeed | null },
+  onFrame: (result: FlowObservation, hint: Rotation | null) => void, onStop: (message: string) => void,
 ): () => void {
   const worker = new VisionWorker();
   const canvas = document.createElement('canvas');
+  const { purpose, rotation } = options;
+  const periodMs = purpose === 'alignment' ? alignmentFlowPeriodMs : flowPeriodMs;
   let callback: number | undefined;
   let poll: number | undefined;
   let wait: number | undefined;
@@ -45,7 +48,7 @@ export function trackFlow(
   async function analyze(frame: FlowFrame, image: ImageData): Promise<void> {
     try {
       const rotationHint = rotation?.read(previous, frame) ?? null;
-      const result = await worker.request({ kind: 'flow', runId, frame, calibration, image, rotationHint });
+      const result = await worker.request({ kind: 'flow', runId, purpose, frame, calibration, image, rotationHint });
       if (stopped) return;
       previous = frame;
       onFrame(result, result.previous ? rotationHint : null);
@@ -57,7 +60,7 @@ export function trackFlow(
   }
 
   function sample(now: number, info?: VideoFrameCallbackMetadata): void {
-    if (stopped || processing || document.hidden || now - sampledAt < flowPeriodMs - 2) return;
+    if (stopped || processing || document.hidden || now - sampledAt < periodMs - 2) return;
     const mediaTime = info?.mediaTime ?? video.currentTime;
     if (!Number.isFinite(mediaTime) || mediaTime === lastMediaTime) return;
     const geometry = frameGeometry(video);
@@ -91,7 +94,7 @@ export function trackFlow(
     sample(now, info);
   };
   if (typeof video.requestVideoFrameCallback === 'function') callback = video.requestVideoFrameCallback(receive);
-  else poll = window.setInterval(() => sample(performance.now()), flowPeriodMs);
+  else poll = window.setInterval(() => sample(performance.now()), periodMs);
   document.addEventListener('visibilitychange', visibility);
   return stop;
 }
